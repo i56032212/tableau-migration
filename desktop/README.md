@@ -51,7 +51,8 @@ CI 的 desktop 工作流程（`.github/workflows/desktop.yml`）在 Windows 上�
 本機引擎帶著所有資料庫驅動（kernel 的 optional-dependencies：PostgreSQL、Oracle、SQL Server、MySQL、Databricks、
 Snowflake、Redshift、Trino／Presto、Athena、BigQuery、Teradata、Hive／Impala、Db2、SAP HANA），冒煙測試逐一檢查；
 PyInstaller 不會自動帶上的 Db2 clidriver 與 Teradata 的原生程式庫由 `tmig-engine.spec` 與執行期掛鉤
-`rthook_ibm_db.py` 帶上。
+`rthook_ibm_db.py` 帶上。冒煙測試載入模組時每個模組各用一個新的程序：同一個程序裡先載入的套件會讓後面的套件
+找得到它的 DLL，一起載入會測不出少了檔案。
 
 **離線安裝檔**：給不能連網路的電腦（例如公司內網）。以 `src-tauri/tauri.offline.conf.json` 建置時，安裝檔內附
 WebView2 的固定版本（Fixed Version），裝在程式資料夾的 `webview2-fixed`，程式啟動時由 Tauri 設定
@@ -73,8 +74,63 @@ cd desktop; pnpm tauri build --config src-tauri/tauri.offline.conf.json
 APPLICATION PACKAGES」可以讀取這個資料夾：Microsoft 的說明是 Windows 10 上未封裝的程式使用固定版本 120 以後的版本必須這樣做
 （https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution ）。
 
-代價：固定版本解開後約 945 MB（158.0.4370.45），安裝檔約 515 MiB（之前內附離線安裝程式時約 486 MiB）；內附的 WebView2 **不會自動更新**，資安更新要靠重新建置、
+代價：固定版本解開後約 945 MB（158.0.4370.45），安裝檔約 489 MiB（其中 WebView2 約 309 MiB，見下面「安裝檔的容量」）；內附的 WebView2 **不會自動更新**，資安更新要靠重新建置、
 發布安裝檔；固定版本不能從網路磁碟或 UNC 路徑執行（使用者資料夾被導到網路磁碟的電腦不能用）。
+
+### 安裝檔的容量
+
+2026-12-06 縮小之後（都在 Windows 11 上建置；括號內是之前的大小）：
+
+| 安裝檔 | 大小 | 解開後 |
+| --- | --- | --- |
+| 桌面版離線安裝檔（含 WebView2 固定版本） | 488.9 MiB（514.9） | 1,708.5 MiB |
+| 桌面版一般安裝檔（不含 WebView2；引擎帶所有資料庫驅動） | 189.7 MiB | 764 MiB |
+| 伺服器版離線安裝檔（`deploy/windows`） | 296.8 MiB（314.0） | 1,279.5 MiB |
+
+已經有 WebView2 的電腦（Windows 11、更新過的 Windows 10）用一般安裝檔就可以，安裝時也不必連網路；離線安裝檔多出來的
+約 300 MiB 都是 WebView2，只有沒有 WebView2 又不能連網路的電腦才需要。
+
+做了的事：
+
+- **LZMA 的字典加大到 64 MB**（`src-tauri/windows/hooks.nsh`；NSIS 預設 8 MB，伺服器版本來就是 64 MB）：桌面版安裝檔
+  變小主要靠這一項。以 liblzma 比較 8 與 64 MiB 的字典：引擎 198.7 → 187.9 MiB、msedge_renderer.dll 77.0 → 74.4 MiB
+  （小 3%–5%）。安裝時解壓縮多用 56 MB 的記憶體
+- **執行時用不到的檔案不收**：Cython 的原始檔與產生的 C、C／C++ 標頭、連結用的 `.lib`、套件自己的測試（引擎 28 MiB；
+  伺服器版另外不放 Python 的 `include`、`libs`、ensurepip 與 numpy、pandas 等的測試，見 `deploy/windows/build.py` 的
+  `prune_unused`：python 資料夾 1,116 → 1,008 MiB）。伺服器版安裝檔變小靠這一項
+- **引擎不收重複的 DLL**：PyInstaller 的掛鉤把套件的 DLL 收在套件的資料夾，分析相依性時又在根目錄放一份（Arrow、
+  OpenBLAS、PROJ 等 20 個，85 MiB）。`tmig-engine.spec` 讀每個 .pyd／DLL 的匯入表，根目錄的那一份只有別的套件也要從
+  根目錄載入時才留著（`msvcp140-<雜湊>.dll`：GDAL、thrift、Snowflake 共用 numpy.libs 的那個檔名）。**這一項不會讓
+  安裝檔變小**（NSIS 本來就把內容相同的檔案只存一份），少的是安裝後占的空間：引擎連同上一項由 869 降到 756 MiB
+
+容量花在哪裡（各部分分開以 LZMA、64 MiB 的字典壓縮的估計值，MiB）：
+
+| 部分 | 壓縮後 | 在哪一份 |
+| --- | --- | --- |
+| WebView2 固定版本（msedge.dll 115、msedge_renderer.dll 74、resources.pak 32、語系檔 21、Widevine 16） | 309 | 桌面版離線 |
+| Chromium（訂閱的 PNG、PDF） | 81 | 伺服器版 |
+| Hyper API（hyperd.exe；.twbx／.hyper 的萃取匯入） | 40 | 兩份 |
+| Playwright（node.exe；訂閱） | 24 | 伺服器版 |
+| pyarrow | 15 | 兩份 |
+| Db2 的 clidriver | 15 | 兩份 |
+| botocore（AWS 的服務定義，本身已經壓縮過；Athena、Redshift 的 IAM 驗證用） | 15 | 兩份 |
+| GDAL 等（pyogrio.libs） | 14 | 兩份 |
+| DuckDB | 10 | 兩份 |
+| 平台本身（主要是內建的地名資料） | 10 | 兩份 |
+| Teradata | 9 | 兩份 |
+| Snowflake | 7 | 兩份 |
+
+試過而沒有採用的：
+
+- **執行檔專用的前置濾鏡（x86 BCJ）**：以 liblzma 的 BCJ＋LZMA2 壓 msedge_renderer.dll、hyperd.exe、
+  chrome-headless-shell.exe、node.exe，只比 LZMA 小 0.1%–3%（74.4 → 74.3、34.0 → 33.6、62.4 → 62.0、22.2 → 21.5 MiB）；
+  NSIS 也沒有內建，不值得為它改安裝的方式
+- **刪 WebView2 固定版本裡的檔案**（語系檔、Widevine 等）：Microsoft 的文件寫固定版本的檔案要全部放進應用程式
+  （https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution ，2026-12-06 查閱），沒有說可以刪，不動
+- **只留用得到的 AWS 服務定義**（botocore 有 436 個服務）：驅動與 botocore 的憑證流程以變數指定服務名稱，
+  哪些會被用到無法完全確定，這裡又沒有 AWS 可以實測，不刪
+
+要再小只能少帶東西（WebView2、用不到的資料庫驅動、訂閱用的 Chromium），見 `docs/backlog.md`「四、待決定」。
 
 ### 在 Windows 本機建置安裝檔
 
@@ -92,6 +148,11 @@ uv run --no-sync --with pyinstaller pyinstaller desktop/engine/tmig-engine.spec 
 unset UV_PROJECT_ENVIRONMENT UV_PYTHON_PREFERENCE
 python desktop/engine/smoke.py desktop/engine/dist/tmig-engine/tmig-engine.exe fixtures/superstore_demo/superstore_demo.twbx
 cd desktop && pnpm install --frozen-lockfile && pnpm tauri build     # 第一次編譯約 8 分鐘；離線安裝檔加 --config src-tauri/tauri.offline.conf.json
+cd ..
+# 把安裝檔裡壓縮的資料完整解開，確認引擎（離線安裝檔再加上 WebView2）的每個檔案都在裡面、內容相同（不必實際安裝）。
+# 主程式 tmig-desktop.exe 不列進去比對：Tauri 打包時在執行檔裡寫入安裝型態的標記，安裝檔裡的那一份與 target/release 的不同
+uv run python deploy/windows/check_installer.py desktop/src-tauri/target/release/bundle/nsis/TmigDesktop_0.1.0_x64-setup.exe \
+    desktop/engine/dist/tmig-engine   # 離線安裝檔再加 desktop/src-tauri/webview2-fixed
 ```
 
 安裝檔在 `desktop/src-tauri/target/release/bundle/nsis/TmigDesktop_<版本>_x64-setup.exe`。建置的中間產物

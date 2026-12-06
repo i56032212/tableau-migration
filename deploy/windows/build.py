@@ -1,6 +1,7 @@
 """建置伺服器版的 Windows 離線安裝檔（TmigServer_<版本>_x64-offline-setup.exe）。
 
-    uv run python deploy/windows/build.py                 # 組出 deploy/windows/build/staging、冒煙測試、打包安裝檔
+    uv run python deploy/windows/build.py                 # 組出 deploy/windows/build/staging、冒煙測試、打包安裝檔、
+                                                          # 檢查安裝檔的內容（check_installer.py）
     uv run python deploy/windows/build.py --no-installer  # 只組資料夾與冒煙測試
 
 安裝檔內含執行時需要的一切，安裝與執行都不必連網路：
@@ -11,6 +12,9 @@
 - tmig-server-host.exe  Windows 服務主程式（deploy/windows/host）
 - tmig.cmd       指令列工具（與 README「指令」的 tmig 相同）
 - config\\        server.toml 的預設內容與 auth、mail 設定檔的範本
+
+執行時用不到的內容（套件自己的測試、C／C++ 與 Cython 的原始檔和標頭、連結用的 .lib、Python 的 include 與 libs、
+ensurepip）不放進去，見 prune_unused。
 
 建置時要連網路（uv 下載 Python 與套件、Playwright 下載 Chromium、cargo 下載 crate），需要 uv、Rust 與 NSIS
 （沒有另外安裝時用 Tauri 建置桌面版時下載的 %LOCALAPPDATA%\\tauri\\NSIS）。
@@ -161,6 +165,8 @@ def install_packages(uv: Path, python: Path, work: Path) -> None:
     run([*common, "--no-deps", str(ROOT / "kernel"), str(ROOT / "service")], cwd=ROOT)
     run([str(uv), "pip", "check", "--python", str(python)], cwd=ROOT)
     prune_foreign_binaries(python.parent / "Lib" / "site-packages")
+    removed = prune_unused(python.parent)
+    print(f"不放進安裝檔的內容（測試、原始檔與標頭、連結用的程式庫）：{removed / 2**20:.0f} MiB")
     # 先編譯好：安裝目錄（Program Files）服務帳號不能寫，執行時不會再產生 .pyc；
     # unchecked-hash 不比對原始檔的時間，安裝時檔案時間改變也有效
     compiled = subprocess.run(
@@ -207,6 +213,58 @@ def prune_foreign_binaries(site_packages: Path) -> None:
     for package, names in FOREIGN_BINARIES.items():
         for name in names:
             (site_packages / package / name).unlink(missing_ok=True)
+
+
+# 執行時用不到、不放進安裝檔的內容（縮小安裝檔；在編譯 .pyc 之前刪）。路徑相對於 python\：
+# 建置擴充模組用的 Python 標頭與程式庫、ensurepip 內附的 pip 安裝檔（pip 本身留著）、套件自己的測試
+UNUSED_DIRS = (
+    "include",
+    "libs",
+    "Lib/ensurepip",
+    "Lib/site-packages/Crypto/SelfTest",
+    "Lib/site-packages/ibm_db_tests",
+    "Lib/site-packages/pyarrow/include",
+)
+# 這些套件之下名為 tests 的資料夾（套件自己的測試；numpy.testing、pandas._testing 等執行時會用到的不在其中）
+TESTS_PACKAGES = ("fsspec", "greenlet", "impala", "numpy", "pandas", "pyarrow", "pyogrio")
+# 這些套件附帶的 C／C++ 原始檔與標頭、Cython 的原始檔與產生的 C、連結用的 .lib
+SOURCE_PACKAGES = (
+    "greenlet",
+    "lxml",
+    "numpy",
+    "pandas",
+    "psycopg_binary",
+    "pyarrow",
+    "pyogrio",
+    "pyproj",
+    "snowflake",
+)
+SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".h", ".hpp", ".pyx", ".pxd", ".pxi", ".lib", ".cmake")
+
+
+def prune_unused(python_home: Path) -> int:
+    """刪除執行時用不到的內容，回傳刪掉的位元組數。"""
+    site_packages = python_home / "Lib" / "site-packages"
+    removed = 0
+
+    def remove_tree(path: Path) -> int:
+        size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+        shutil.rmtree(path)
+        return size
+
+    for relative in UNUSED_DIRS:
+        if (python_home / relative).is_dir():
+            removed += remove_tree(python_home / relative)
+    for package in TESTS_PACKAGES:
+        for tests in [p for p in (site_packages / package).rglob("tests") if p.is_dir()]:
+            if tests.is_dir():  # 上層的 tests 已經刪掉時不在了
+                removed += remove_tree(tests)
+    for package in SOURCE_PACKAGES:
+        for file in [p for p in (site_packages / package).rglob("*") if p.is_file()]:
+            if file.suffix.lower() in SOURCE_SUFFIXES:
+                removed += file.stat().st_size
+                file.unlink()
+    return removed
 
 
 def install_chromium(python: Path, target: Path) -> None:
@@ -317,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_installer:
         return 0
     installer = package(staging, out)
+    # 把安裝檔裡壓縮的資料完整解開，確認組好的每個檔案都在裡面、內容相同（不必實際安裝）
+    run([sys.executable, str(HERE / "check_installer.py"), str(installer), str(staging)])
     size = installer.stat().st_size
     print(f"安裝檔：{installer}（{size:,} 位元組）")
     print(f"SHA-256：{sha256(installer)}")

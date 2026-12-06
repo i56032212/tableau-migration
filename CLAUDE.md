@@ -124,6 +124,12 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   **還沒在 Windows Server 上安裝過**，驅動只驗證到載入。桌面版的離線安裝檔內附的 WebView2 離線安裝程式在公司內網的電腦上安裝失敗，
   2026-11-28 改成內附 WebView2 的固定版本（040b79e，完整測試 3029 項通過、145 項略過；安裝檔放在 GitHub Release
   `offline-v0.1.0-20261128`（預先發行版）；不必安裝 WebView2；還沒在內網電腦上驗證，見 `desktop/README.md`）。見 README「伺服器的安裝（Windows）」與 `docs/backlog.md` 第三部分的 11
+- 安裝檔的容量（2026-12-06）：桌面版離線安裝檔 514.9 → 488.9 MiB、伺服器版 314.0 → 296.8 MiB（LZMA 字典加大到 64 MB、
+  不收執行時用不到的檔案；桌面版引擎另外不收重複的 DLL，安裝後少 113 MiB）。桌面版一般安裝檔（不含 WebView2）189.7 MiB：
+  離線安裝檔的六成是 WebView2 固定版本。驗證到冒煙測試、`deploy/windows/check_installer.py`（安裝檔完整解開、逐檔比對）與
+  視窗裡開報表；**縮小後的安裝檔還沒實際安裝過，也還沒放上 GitHub Release**。試過沒用的（BCJ 濾鏡）、沒有動的（WebView2
+  的檔案、botocore 的服務定義）與各部分的大小在 `desktop/README.md`「安裝檔的容量」；要再小得少帶東西，由使用者決定
+  （`docs/backlog.md`「四、待決定」）
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知
   使用者後，使用者決定照樣把離線安裝檔發布到公開的 Release；repo 的公開與否由使用者決定，不要自己改，也不要在
   回報中說它是 private

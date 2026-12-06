@@ -6,6 +6,8 @@
 # 資料夾形式（不是單一檔案）：啟動時不必先解壓縮，開啟桌面版比較快。
 # 訂閱（playwright）、Spark 與測試用的套件不打包。
 import importlib.util
+import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -71,6 +73,103 @@ if _clidriver_dir is not None:
             and not entry[0].replace("\\", "/").startswith("clidriver/")
         )
     ]
+
+
+# 縮小封裝（安裝檔的容量）之一：執行時用不到的檔案不收——Cython 的原始檔與產生的 C、C／C++ 標頭、連結用的 .lib、
+# 套件自己的測試（collect_all 與 pyarrow 的掛鉤會把套件資料夾裡的檔案全部收進來）
+_UNUSED_PACKAGES = ("pyarrow", "pyogrio", "pyproj")
+_UNUSED_SUFFIXES = (".c", ".cc", ".h", ".hpp", ".pyx", ".pxd", ".pxi", ".lib", ".cmake")
+
+
+def _folder(dest):
+    return tuple(dest.replace("\\", "/").split("/")[:-1])
+
+
+def _unused(dest):
+    folder = _folder(dest)
+    if not folder or folder[0] not in _UNUSED_PACKAGES:
+        return False
+    return (
+        "tests" in folder or folder[1:2] == ("include",) or dest.lower().endswith(_UNUSED_SUFFIXES)
+    )
+
+
+a.binaries = [entry for entry in a.binaries if not _unused(entry[0])]
+a.datas = [entry for entry in a.datas if not _unused(entry[0])]
+
+
+# 之二：同一個 DLL 收了兩份——掛鉤把套件的 DLL 收在套件的資料夾（pyarrow\、numpy.libs\、pyproj.libs\），分析相依性時
+# 又在根目錄放一份（arrow.dll、OpenBLAS 等，約 85 MiB）。根目錄的那一份只有在「載入它的程式找不到套件資料夾裡的
+# 那一份」時才需要，其餘不收。找得到的情況（Windows 載入 .pyd 時找它所在的資料夾與 os.add_dll_directory 加的路徑）：
+#   - 載入它的 .pyd／DLL 與那一份在同一個資料夾（pyarrow\*.pyd → pyarrow\arrow.dll）
+#   - 那一份在 <套件>.libs，載入它的在 <套件>\ 之下或 <套件>.libs 裡（delvewheel：套件的 __init__ 先把 .libs 加進搜尋路徑）
+# 其他套件也載入同名的 DLL 時（msvcp140-<雜湊>.dll：GDAL、thrift、snowflake 都用 numpy.libs 的那個檔名）根目錄的要留著，
+# 否則要看哪個套件先載入才找得到（desktop/engine/smoke.py 以獨立的程序逐一載入模組來檢查）
+def _imported_dlls(path):
+    """這個 PE 檔載入時要找的 DLL 的檔名（小寫），含延遲載入的。"""
+    import pefile
+
+    try:
+        pe = pefile.PE(path, fast_load=True)
+    except pefile.PEFormatError:
+        return set()
+    try:
+        pe.parse_data_directories(
+            directories=[
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"],
+            ]
+        )
+        tables = getattr(pe, "DIRECTORY_ENTRY_IMPORT", []) + getattr(
+            pe, "DIRECTORY_ENTRY_DELAY_IMPORT", []
+        )
+        return {table.dll.decode("ascii", "replace").lower() for table in tables}
+    finally:
+        pe.close()
+
+
+def _reachable(importer, home):
+    """在 importer 資料夾的 .pyd／DLL 找得到收在 home 資料夾的那一份嗎？"""
+    if importer == home:
+        return True
+    package = home[0][: -len(".libs")] if len(home) == 1 and home[0].endswith(".libs") else None
+    return package is not None and importer[:1] == (package,)
+
+
+def _redundant_at_root(entries):
+    """根目錄中不必收的重複 DLL：entries 是 (封裝內的位置, 來源, 類別)。"""
+    homes = {}  # 來源 → 收在套件資料夾裡的那幾份所在的資料夾
+    for dest, source, _kind in entries:
+        if _folder(dest):
+            homes.setdefault(os.path.normcase(os.path.realpath(source)), []).append(_folder(dest))
+    candidates = {}  # 根目錄中重複的檔名（小寫）→ (來源, 套件資料夾裡那幾份所在的資料夾)
+    for dest, source, _kind in entries:
+        key = os.path.normcase(os.path.realpath(source))
+        if not _folder(dest) and key in homes:
+            candidates[dest.lower()] = (source, homes[key])
+    needed = set()  # 根目錄的那一份要留著的
+    for dest, source, _kind in entries:
+        if dest.lower() in candidates or not dest.lower().endswith((".dll", ".pyd", ".exe")):
+            continue
+        for name in _imported_dlls(source) & candidates.keys():
+            if not any(_reachable(_folder(dest), home) for home in candidates[name][1]):
+                needed.add(name)
+    # 留在根目錄的那一份自己載入的 DLL 也要在根目錄找得到
+    pending = list(needed)
+    while pending:
+        for name in _imported_dlls(candidates[pending.pop()][0]) & candidates.keys():
+            if name not in needed:
+                needed.add(name)
+                pending.append(name)
+    return candidates.keys() - needed
+
+
+if sys.platform == "win32":
+    _redundant = _redundant_at_root([*a.binaries, *a.datas])
+    a.binaries = [
+        entry for entry in a.binaries if _folder(entry[0]) or entry[0].lower() not in _redundant
+    ]
+    print(f"根目錄不收的重複 DLL（{len(_redundant)} 個）：{', '.join(sorted(_redundant))}")
 pyz = PYZ(a.pure)  # noqa: F821
 exe = EXE(  # noqa: F821
     pyz,

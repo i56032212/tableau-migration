@@ -2,7 +2,7 @@
 關閉（工作區的複本要刪得掉：Windows 上檔案還開著時刪不掉）、重新開啟報表套件，查詢結果的列數要相同；
 確認連到伺服器的程式有打包進去（以作業系統憑證存放區的 HTTPS 用戶端連一個沒有服務的埠）；最後以 MapInfo 的
 .mif（TWD67 二度分帶）建立報表，確認 GDAL（pyogrio）與基準面轉換的 PROJ（pyproj）的資料檔有打包進去。
-開始之前先確認每個資料庫驅動都打包進去了（離線的電腦上裝不了套件）。
+開始之前先確認每個資料庫驅動與帶原生程式庫的套件都打包進去了（離線的電腦上裝不了套件）：各用一個新的程序載入。
 
     python desktop/engine/smoke.py desktop/engine/dist/tmig-engine/tmig-engine fixtures/superstore_demo/superstore_demo.twbx
 
@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -78,9 +79,28 @@ DRIVER_MODULES = [
 ]
 
 
-def check_drivers(engine: str) -> None:
+# 帶著原生程式庫的套件（tmig-engine.spec 不收根目錄中重複的 DLL，要確認每個套件自己找得到）
+NATIVE_MODULES = [
+    "numpy.linalg",  # OpenBLAS（numpy.libs）
+    "pandas",
+    "pyarrow.parquet",
+    "pyarrow.dataset",
+    "pyarrow.fs",
+    "pyarrow.flight",
+    "pyarrow.substrait",
+    "pyproj",
+    "pyogrio",  # GDAL
+    "duckdb",
+    "tableauhyperapi",
+    "thrift.protocol.fastbinary",
+    "lxml.etree",
+    "cryptography.hazmat.bindings._rust",
+]
+
+
+def _check_module(engine: str, name: str) -> str:
     out = subprocess.run(
-        [engine, "--check-modules", *DRIVER_MODULES],
+        [engine, "--check-modules", name],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -88,18 +108,31 @@ def check_drivers(engine: str) -> None:
     )
     lines = out.stdout.strip().splitlines()
     result = json.loads(lines[-1]) if lines else {}
-    failed = {k: v for k, v in result.items() if v != "ok"}
-    assert out.returncode == 0 and not failed and result, (
-        f"資料庫驅動沒有打包進去：{failed or out.stderr[-2000:]}"
+    if out.returncode == 0 and result.get(name) == "ok":
+        return "ok"
+    return str(result.get(name) or out.stderr[-2000:] or f"結束碼 {out.returncode}")
+
+
+def check_modules(engine: str) -> None:
+    """每個模組各用一個新的程序載入：同一個程序裡先載入的套件會讓後面的套件找得到它的 DLL（例如 numpy 先載入時
+    GDAL 才找得到 msvcp140），一起載入會測不出少了檔案。"""
+    names = [*DRIVER_MODULES, *NATIVE_MODULES]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        loaded = pool.map(lambda name: _check_module(engine, name), names)
+        results = dict(zip(names, loaded, strict=True))
+    failed = {k: v for k, v in results.items() if v != "ok"}
+    assert not failed, f"模組載入失敗（沒有打包進去或找不到原生程式庫）：{failed}"
+    print(
+        f"資料庫驅動 {len(DRIVER_MODULES)} 個、帶原生程式庫的套件 {len(NATIVE_MODULES)} 個："
+        "各以獨立的程序載入成功"
     )
-    print(f"資料庫驅動：{len(result)} 個模組都載入成功")
 
 
 def main(engine: str, workbook: str) -> int:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8")
     engine = str(Path(engine).resolve())  # Windows：相對路徑與斜線一律換成完整路徑
-    check_drivers(engine)
+    check_modules(engine)
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         workspace = work / "workspace"

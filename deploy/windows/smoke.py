@@ -56,6 +56,12 @@ MODULES = [
     "tableauhyperapi",
     "pyogrio",
     "pyproj",
+    # 套件自己的測試不放進安裝檔（build.py 的 prune_unused）；其他套件執行時會載入的測試輔助模組要還在
+    "numpy.testing",
+    "pandas.testing",
+    "pyarrow.parquet",
+    "pyarrow.dataset",
+    "lxml.etree",
     "playwright.sync_api",
     "pypdf",
     "tmig.cli",
