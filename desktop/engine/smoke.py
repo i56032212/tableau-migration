@@ -84,10 +84,9 @@ NATIVE_MODULES = [
     "numpy.linalg",  # OpenBLAS（numpy.libs）
     "pandas",
     "pyarrow.parquet",
-    "pyarrow.dataset",
+    "pyarrow.dataset",  # 連帶載入 Acero；Flight 與 Substrait 沒有打包（沒有程式用到）
+    "pyarrow.compute",
     "pyarrow.fs",
-    "pyarrow.flight",
-    "pyarrow.substrait",
     "pyproj",
     "pyogrio",  # GDAL
     "duckdb",

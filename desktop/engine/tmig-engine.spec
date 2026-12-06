@@ -58,7 +58,18 @@ a = Analysis(  # noqa: F821
     datas=datas,
     hiddenimports=hiddenimports,
     runtime_hooks=[str(ROOT / "desktop" / "engine" / "rthook_ibm_db.py")],
-    excludes=["playwright", "pyspark", "pytest", "tkinter", "tmig_service.subscriptions"],
+    excludes=[
+        "playwright",
+        "pyspark",
+        "pytest",
+        "tkinter",
+        "tmig_service.subscriptions",
+        # 沒有用到的 pyarrow 模組（原生程式庫在下面的 _UNUSED_PYARROW_DLLS 排除）
+        "pyarrow.flight",
+        "pyarrow._flight",
+        "pyarrow.substrait",
+        "pyarrow._substrait",
+    ],
     noarchive=False,
 )
 if _clidriver_dir is not None:
@@ -79,6 +90,11 @@ if _clidriver_dir is not None:
 # 套件自己的測試（collect_all 與 pyarrow 的掛鉤會把套件資料夾裡的檔案全部收進來）
 _UNUSED_PACKAGES = ("pyarrow", "pyogrio", "pyproj")
 _UNUSED_SUFFIXES = (".c", ".cc", ".h", ".hpp", ".pyx", ".pxd", ".pxi", ".lib", ".cmake")
+# pyarrow 的 Flight（RPC）與 Substrait（約 18 MiB）：平台與所有驅動都沒有用到——只有 pyarrow.flight、pyarrow.substrait
+# 自己載入這幾個檔（Analysis 的 excludes 也排除了這兩個模組）。DLL 在 pyarrow\ 與根目錄各有一份，兩份都不收：
+# 根目錄的留著的話，它載入的 arrow.dll 也得留在根目錄
+_UNUSED_PYARROW_DLLS = ("arrow_flight.dll", "arrow_python_flight.dll", "arrow_substrait.dll")
+_UNUSED_PYARROW_MODULES = ("_flight.", "_substrait.")
 
 
 def _folder(dest):
@@ -87,11 +103,14 @@ def _folder(dest):
 
 def _unused(dest):
     folder = _folder(dest)
+    name = dest.replace("\\", "/").split("/")[-1].lower()
+    if name in _UNUSED_PYARROW_DLLS and folder in ((), ("pyarrow",)):
+        return True
     if not folder or folder[0] not in _UNUSED_PACKAGES:
         return False
-    return (
-        "tests" in folder or folder[1:2] == ("include",) or dest.lower().endswith(_UNUSED_SUFFIXES)
-    )
+    if folder == ("pyarrow",) and name.startswith(_UNUSED_PYARROW_MODULES):
+        return True
+    return "tests" in folder or folder[1:2] == ("include",) or name.endswith(_UNUSED_SUFFIXES)
 
 
 a.binaries = [entry for entry in a.binaries if not _unused(entry[0])]

@@ -712,7 +712,7 @@ BigQuery、Teradata、Hive／Impala、Db2、SAP HANA）、檢視器，以及產�
 建置的做法：`uv run python deploy/windows/build.py`（說明在檔案開頭；建置時要連網路下載 Python、套件與 Chromium）。
 執行時用不到的內容（套件自己的測試、C／C++ 與 Cython 的原始檔和標頭、連結用的 `.lib`、Python 的 `include`、`libs`
 與 ensurepip）不放進安裝檔；打包後以 `deploy/windows/check_installer.py` 把安裝檔裡壓縮的資料完整解開，確認組好的
-每個檔案都在裡面、內容相同。安裝檔約 297 MiB（解開後約 1.28 GB），各部分的大小見 `desktop/README.md`「安裝檔的容量」。
+每個檔案都在裡面、內容相同。安裝檔約 297 MiB（安裝後約 1.28 GB），各部分的大小見 `desktop/README.md`「安裝檔的容量」。
 其中 SAP HANA（hdbcli，SAP Developer License Agreement）、Teradata（teradatasql，Teradata License Agreement）與
 Db2 的 clidriver（IBM 的授權）是專有授權，其餘是開放原始碼授權（各套件的授權檔在 `python\Lib\site-packages` 的
 `*.dist-info`）；公司用到這幾種資料庫時先確認授權條款允許這樣內部散布（見 `docs/backlog.md`「四、待決定」）。
@@ -820,7 +820,8 @@ Tableau Desktop 2021.2。第一階段（D0）是骨架：開啟 Tableau 的 .twb
 - **安裝檔**：CI 的 desktop 工作流程在 Windows 上以 PyInstaller 打包引擎、實跑冒煙測試（每個資料庫驅動與帶原生程式庫的
   套件各用一個新的程序載入、開啟 .twbx 由 Hyper 匯入、查詢每張工作表、存成報表套件），再以 Tauri 產生 NSIS 安裝檔（安裝在使用者資料夾，
   不需要系統管理員權限）。離線安裝檔 `TmigDesktop_<版本>_x64-offline-setup.exe` 另外內附 WebView2 的固定版本
-  （放在程式資料夾，不必安裝 WebView2，也不受群組原則擋下安裝的影響；不會自動更新，要靠重新發布）；所有資料庫驅動都在引擎裡，Live 連線不必另外安裝套件
+  （放在程式資料夾，不必安裝 WebView2，也不受群組原則擋下安裝的影響；不會自動更新，要靠重新發布）；所有資料庫驅動都在引擎裡，Live 連線不必另外安裝套件。
+  安裝後以 NTFS 的壓縮存放檔案（不刪檔案；磁碟上約 276 MiB，含 WebView2 約 684 MiB，見 `desktop/README.md`「安裝檔的容量」）
 
 開發與打包的方式見 `desktop/README.md`。
 
@@ -2444,10 +2445,12 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   以無人值守模式更新了既有的安裝（引擎換成新版、開啟報表與查詢正常）；那台電腦已經有 WebView2。之後在公司內網的電腦上，內附的 WebView2 離線
   安裝程式安裝失敗（以一般使用者的權限執行），2026-11-28 改成內附 WebView2 的固定版本：在這台 Windows 11 上確認程式的
   WebView2 程序是從內附的資料夾啟動、頁面正常載入；Windows 10 上需要的資料夾權限（安裝掛鉤的 `icacls`）與沒有 WebView2 的
-  內網電腦上的安裝**還沒驗證**。2026-12-06 縮小了兩份安裝檔（加大壓縮的字典、不收執行時用不到的檔案與重複的 DLL，見
-  `desktop/README.md`「安裝檔的容量」）：縮小後的內容以兩邊的冒煙測試實際執行過（桌面版引擎的每個模組各用一個新的
-  程序載入），安裝檔以 `deploy/windows/check_installer.py` 完整解開、逐檔與建置的內容比對相同；**縮小後的安裝檔還沒有
-  實際安裝過**
+  內網電腦上的安裝**還沒驗證**。2026-12-06 縮小了安裝檔與安裝後占的空間（加大壓縮的字典、不收執行時用不到的檔案與
+  重複的 DLL、桌面版不帶 pyarrow 的 Flight；桌面版安裝後以 NTFS 的壓縮存放檔案，見 `desktop/README.md`「安裝檔的容量」）：
+  縮小後的內容以兩邊的冒煙測試實際執行過（桌面版引擎的每個模組各用一個新的程序載入），安裝檔以
+  `deploy/windows/check_installer.py` 完整解開、逐檔與建置的內容比對相同；NTFS 壓縮的安裝掛鉤以測試用的小安裝程式
+  實際執行過，壓縮後的引擎與 WebView2 在這台 Windows 11 的視窗裡開報表正常。**縮小後的安裝檔還沒有實際安裝過**；
+  NTFS 壓縮在 Windows 10、機械硬碟與重新開機後第一次啟動的表現**還沒驗證**
 
 尚未支援（解析時列入 unsupported，報表進人工佇列）：
 預測指定的彙總依據中平台不照做的情況、預測「自動」改用較細細度時文件沒有寫明的情況（見「預測的較細細度」）、工作表與 dashboard 的擴充功能（Extensions）、LOD 的維度中的 INCLUDE／EXCLUDE、SCRIPT_*、MODEL_* 的高斯過程與正規化線性迴歸、MODEL_* 的有序預測變數與其他不支援的寫法（見「預測模型函式」）、RAWSQL_SPATIAL 與萃取或檔案上的 RAWSQL_*、尚未併入 .tdsx 的 Published Data Source、

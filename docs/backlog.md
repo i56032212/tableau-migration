@@ -421,15 +421,20 @@
     離線安裝程式的做法在公司內網的電腦上安裝失敗，2026-11-28 改成內附 WebView2 的固定版本（不必安裝）：這台 Windows 11 上
     確認程式用內附的 WebView2；**待驗證**：在公司內網（可能是 Windows 10）的電腦上實際安裝與開報表、安裝掛鉤的 `icacls`
     在 Windows 10 上是否足夠。固定版本不會自動更新，要定期以新版重建、發布。安裝檔在 GitHub Release `offline-v0.1.0-20261128`
-12. **安裝檔的容量（2026-12-06）**：桌面版離線安裝檔 514.9 → 488.9 MiB、伺服器版 314.0 → 296.8 MiB。做法：桌面版安裝檔的
-    LZMA 字典由 8 MB 加大到 64 MB（主要靠這一項）；桌面版引擎不收執行時用不到的檔案（Cython 的原始檔、標頭、`.lib`、
-    套件的測試），伺服器版不放套件的測試、原始檔與標頭、Python 的 `include`／`libs`／ensurepip；桌面版引擎另外不收
-    PyInstaller 重複收進根目錄的 DLL（85 MiB；安裝檔不會因此變小，NSIS 本來就把相同的檔案只存一份，少的是安裝後占的空間）。
-    桌面版一般安裝檔（不含 WebView2）189.7 MiB：離線安裝檔多出來的約 300 MiB 都是 WebView2 固定版本。
+12. **安裝檔的容量與安裝後占的空間（2026-12-06）**：桌面版離線安裝檔 514.9 → 485.7 MiB、伺服器版 314.0 → 296.9 MiB；
+    桌面版安裝後 882 → 747 MiB（引擎；含 WebView2 固定版本時 1,822 → 1,692 MiB），再以 NTFS 的壓縮存放，磁碟上約
+    276 MiB（含 WebView2 約 684 MiB）。做法：桌面版安裝檔的 LZMA 字典由 8 MB 加大到 64 MB（安裝檔變小主要靠這一項）；
+    桌面版引擎不收執行時用不到的檔案（Cython 的原始檔、標頭、`.lib`、套件的測試）、沒有程式用到的 pyarrow Flight 與
+    Substrait、PyInstaller 重複收進根目錄的 DLL（85 MiB；安裝檔不會因此變小，NSIS 本來就把相同的檔案只存一份）；
+    伺服器版不放套件的測試、原始檔與標頭、Python 的 `include`／`libs`／ensurepip；桌面版的安裝程式在安裝後執行
+    `compact /C /S /EXE:LZX`（不刪檔案，讀取時由檔案系統解開；檔案總管的「大小」不變，少的是「磁碟大小」）。
+    桌面版一般安裝檔（不含 WebView2）186.2 MiB：離線安裝檔多出來的約 300 MiB 都是 WebView2 固定版本。
     驗證：兩邊的冒煙測試（桌面版引擎改成每個模組各用一個新的程序載入——一起載入時測不出多個套件共用的 DLL 少了），
-    安裝檔以 `deploy/windows/check_installer.py` 完整解開、逐檔比對；在真正的視窗裡（建置資料夾的 `tmig-desktop.exe`
-    加上新打包的引擎，以 WebView2 的除錯埠操作）開啟示範報表、查詢 4 張工作表，關閉後沒有殘留的程序。
-    **還沒實際安裝過縮小後的安裝檔**，也還沒放上 GitHub Release。試過而沒有採用的、以及要使用者決定才能再縮小的（不帶用不到的驅動、WebView2、Chromium）見
+    三份安裝檔以 `deploy/windows/check_installer.py` 完整解開、逐檔比對；NTFS 壓縮的掛鉤以測試用的小安裝程式實際執行
+    （一般與離線兩種）；在真正的視窗裡（離線版的 `tmig-desktop.exe`，引擎與 WebView2 固定版本都以同一個指令壓縮過，以
+    WebView2 的除錯埠操作）開啟示範報表、查詢 4 張工作表，WebView2 的程序從壓縮過的資料夾啟動，關閉後沒有殘留的程序；
+    機器閒置時量引擎的啟動與開報表，壓縮與否沒有差別。**還沒驗證的**：實際執行這三份安裝檔（安裝、更新、解除安裝）、
+    Windows 10、機械硬碟與較慢的電腦、重新開機後第一次啟動的時間。安裝檔還沒放上 GitHub Release。試過而沒有採用的、以及要使用者決定才能再縮小的（不帶用不到的驅動、WebView2、Chromium）見
     `desktop/README.md`「安裝檔的容量」與下面「四、待決定」
 
 ## 四、待決定
@@ -444,12 +449,14 @@
   License Agreement）、Teradata（teradatasql，Teradata License Agreement）與 Db2 的 clidriver（IBM 的授權）是專有授權。
   公司沒有用到的可以不帶；用到的要確認授權條款允許這樣散布。**repo 是公開的**，`offline-v0.1.0-20261125` 的 Release
   誰都下載得到（2026-11-25 告知使用者後，使用者決定照樣發布）
-- **安裝檔還要更小時帶哪些內容**（2026-12-06，各部分壓縮後的大小見 `desktop/README.md`「安裝檔的容量」）：不改內容能做的
-  已經做了（兩份各小 5%）；剩下的都是執行時要用的大型執行檔，要再小只能少帶東西：
-  - 桌面版離線安裝檔的六成是 WebView2 固定版本（約 309 MiB）。已經有 WebView2 的電腦（Windows 11、更新過的 Windows 10）
-    用一般安裝檔就可以，離線安裝檔只給沒有 WebView2 又不能連網路的電腦
-  - 公司用不到的資料庫驅動不帶：Db2（clidriver，約 15 MiB）、AWS 的服務定義（botocore，約 15 MiB：Athena 與 Redshift 的
-    IAM 驗證）、Teradata（約 9 MiB）、Snowflake（約 7 MiB）、BigQuery（grpc 等，約 5 MiB）、SAP HANA（約 3 MiB）。兩份安裝檔都有
+- **安裝檔還要更小時帶哪些內容**（2026-12-06，各部分的大小見 `desktop/README.md`「安裝檔的容量」）：不改內容能做的
+  已經做了（安裝檔各小 5%–6%；桌面版安裝後在磁碟上由 882 MiB 降到約 276 MiB）；剩下的都是執行時要用的大型執行檔，
+  要再小只能少帶東西：
+  - 桌面版離線安裝檔的六成是 WebView2 固定版本（安裝檔約 300 MiB，安裝後 945 MiB、壓縮後在磁碟上 408 MiB）。已經有
+    WebView2 的電腦（Windows 11、更新過的 Windows 10）用一般安裝檔就可以，離線安裝檔只給沒有 WebView2 又不能連網路的電腦
+  - 公司用不到的資料庫驅動不帶（安裝檔裡／安裝後的大小，MiB）：Db2（clidriver，15／83）、AWS 的服務定義（botocore，
+    15／19：Athena 與 Redshift 的 IAM 驗證）、Teradata（9／34）、Snowflake（7／28）、BigQuery（grpc 等，5／13）、
+    SAP HANA（3／9）。兩份安裝檔都有；全部不帶時桌面版安裝檔約少 55 MiB、安裝後約少 190 MiB
   - 伺服器版產生訂閱 PNG、PDF 用的 Chromium（約 81 MiB）與 Playwright（約 24 MiB）：不用訂閱時可以不帶，或改用伺服器上
     已經安裝的 Edge（還沒做，Windows Server 2019 預設沒有 Edge）
 - **標題中的量值**：Tableau 知識庫 001458099（Adding Totals to a Title）寫的是標題中的欄位值在檢視中有多個不同的值時

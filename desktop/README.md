@@ -74,34 +74,45 @@ cd desktop; pnpm tauri build --config src-tauri/tauri.offline.conf.json
 APPLICATION PACKAGES」可以讀取這個資料夾：Microsoft 的說明是 Windows 10 上未封裝的程式使用固定版本 120 以後的版本必須這樣做
 （https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution ）。
 
-代價：固定版本解開後約 945 MB（158.0.4370.45），安裝檔約 489 MiB（其中 WebView2 約 309 MiB，見下面「安裝檔的容量」）；內附的 WebView2 **不會自動更新**，資安更新要靠重新建置、
+代價：固定版本解開後約 945 MB（158.0.4370.45；安裝後以 NTFS 的壓縮存放，磁碟上約 408 MiB），安裝檔約 486 MiB（其中 WebView2 約 300 MiB，見下面「安裝檔的容量」）；內附的 WebView2 **不會自動更新**，資安更新要靠重新建置、
 發布安裝檔；固定版本不能從網路磁碟或 UNC 路徑執行（使用者資料夾被導到網路磁碟的電腦不能用）。
 
 ### 安裝檔的容量
 
-2026-12-06 縮小之後（都在 Windows 11 上建置；括號內是之前的大小）：
+2026-12-06 縮小之後（都在 Windows 11 上建置；括號內是之前的大小，MiB）：
 
-| 安裝檔 | 大小 | 解開後 |
-| --- | --- | --- |
-| 桌面版離線安裝檔（含 WebView2 固定版本） | 488.9 MiB（514.9） | 1,708.5 MiB |
-| 桌面版一般安裝檔（不含 WebView2；引擎帶所有資料庫驅動） | 189.7 MiB | 764 MiB |
-| 伺服器版離線安裝檔（`deploy/windows`） | 296.8 MiB（314.0） | 1,279.5 MiB |
+| 安裝檔 | 安裝檔 | 安裝後的大小 | 安裝後在磁碟上（NTFS 壓縮） |
+| --- | --- | --- | --- |
+| 桌面版離線安裝檔（含 WebView2 固定版本） | 485.7（514.9） | 1,692（1,822） | 約 684 |
+| 桌面版一般安裝檔（不含 WebView2；引擎帶所有資料庫驅動） | 186.2 | 747（2026-11-25 的引擎 882） | 約 276 |
+| 伺服器版離線安裝檔（`deploy/windows`） | 296.9（314.0） | 1,284（1,392） | 不壓縮 |
 
 已經有 WebView2 的電腦（Windows 11、更新過的 Windows 10）用一般安裝檔就可以，安裝時也不必連網路；離線安裝檔多出來的
 約 300 MiB 都是 WebView2，只有沒有 WebView2 又不能連網路的電腦才需要。
 
 做了的事：
 
-- **LZMA 的字典加大到 64 MB**（`src-tauri/windows/hooks.nsh`；NSIS 預設 8 MB，伺服器版本來就是 64 MB）：桌面版安裝檔
-  變小主要靠這一項。以 liblzma 比較 8 與 64 MiB 的字典：引擎 198.7 → 187.9 MiB、msedge_renderer.dll 77.0 → 74.4 MiB
-  （小 3%–5%）。安裝時解壓縮多用 56 MB 的記憶體
+- **安裝後以 NTFS 的壓縮存放檔案**（`src-tauri/windows/hooks.nsh` 的安裝後掛鉤，`compact /C /S /EXE:LZX`；Windows 10
+  以後給不會再改的執行檔用的壓縮，讀取時由檔案系統解開）：不刪任何檔案，引擎在磁碟上 739 → 268 MiB，WebView2 固定版本
+  945 → 408 MiB（改用 XPRESS16K 是 345 與 502 MiB）。檔案總管的「大小」與「設定＞應用程式」顯示的大小不變，少的是
+  「磁碟大小」。在這台 Windows 11 上：壓縮後引擎的冒煙測試通過；離線版的主程式以壓縮過的引擎與 WebView2 在視窗裡
+  開報表、查詢正常（WebView2 的程序確實從壓縮過的資料夾啟動）；機器閒置時引擎啟動到就緒 2.0–2.6 秒、開報表並查詢
+  1.2–1.5 秒，壓縮與否（LZX、XPRESS16K、不壓縮）量不出差別。安裝多花一、兩分鐘。不是 NTFS、Windows 10 之前或被原則
+  擋下時 compact 失敗，檔案照原樣放著、不影響安裝。**還沒驗證的**：重新開機後第一次啟動的時間（這裡量到的都不是
+  冷啟動）、機械硬碟與較慢的電腦；掛鉤本身以測試用的小安裝程式實際執行過（安裝後檔案是壓縮的、離線版 WebView2
+  資料夾的權限照樣設定），真正的安裝檔還沒有安裝過
+- **LZMA 的字典加大到 64 MB**（同一個檔；NSIS 預設 8 MB，伺服器版本來就是 64 MB）：桌面版安裝檔變小主要靠這一項。
+  以 liblzma 比較 8 與 64 MiB 的字典：引擎 198.7 → 187.9 MiB、msedge_renderer.dll 77.0 → 74.4 MiB（小 3%–5%）。
+  安裝時解壓縮多用 56 MB 的記憶體
 - **執行時用不到的檔案不收**：Cython 的原始檔與產生的 C、C／C++ 標頭、連結用的 `.lib`、套件自己的測試（引擎 28 MiB；
   伺服器版另外不放 Python 的 `include`、`libs`、ensurepip 與 numpy、pandas 等的測試，見 `deploy/windows/build.py` 的
   `prune_unused`：python 資料夾 1,116 → 1,008 MiB）。伺服器版安裝檔變小靠這一項
+- **引擎不帶 pyarrow 的 Flight 與 Substrait**（18 MiB）：平台與所有驅動都沒有用到（只有 `pyarrow.flight`、
+  `pyarrow.substrait` 自己載入那幾個 DLL），`import pyarrow.flight` 在桌面版裡會失敗。伺服器版照樣帶著
 - **引擎不收重複的 DLL**：PyInstaller 的掛鉤把套件的 DLL 收在套件的資料夾，分析相依性時又在根目錄放一份（Arrow、
-  OpenBLAS、PROJ 等 20 個，85 MiB）。`tmig-engine.spec` 讀每個 .pyd／DLL 的匯入表，根目錄的那一份只有別的套件也要從
+  OpenBLAS、PROJ 等，85 MiB）。`tmig-engine.spec` 讀每個 .pyd／DLL 的匯入表，根目錄的那一份只有別的套件也要從
   根目錄載入時才留著（`msvcp140-<雜湊>.dll`：GDAL、thrift、Snowflake 共用 numpy.libs 的那個檔名）。**這一項不會讓
-  安裝檔變小**（NSIS 本來就把內容相同的檔案只存一份），少的是安裝後占的空間：引擎連同上一項由 869 降到 756 MiB
+  安裝檔變小**（NSIS 本來就把內容相同的檔案只存一份），少的是安裝後的大小：引擎連同上面兩項由 869 降到 739 MiB
 
 容量花在哪裡（各部分分開以 LZMA、64 MiB 的字典壓縮的估計值，MiB）：
 
@@ -131,6 +142,9 @@ APPLICATION PACKAGES」可以讀取這個資料夾：Microsoft 的說明是 Wind
   哪些會被用到無法完全確定，這裡又沒有 AWS 可以實測，不刪
 
 要再小只能少帶東西（WebView2、用不到的資料庫驅動、訂閱用的 Chromium），見 `docs/backlog.md`「四、待決定」。
+各驅動在引擎裡的大小（NTFS 壓縮之前，MiB）：Db2 的 clidriver 83、Teradata 34、Snowflake 28、AWS（botocore 等）19、
+BigQuery（grpc 等）13、SAP HANA 9、PostgreSQL 7、SQL Server 5、Oracle 5；合計約 200，其餘的驅動是純 Python（在引擎的
+執行檔裡，各不到 1 MiB）。
 
 ### 在 Windows 本機建置安裝檔
 
