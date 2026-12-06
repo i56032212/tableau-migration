@@ -84,7 +84,7 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
 
 - Linux 上的完整測試（3573fd6）：2752 項通過、2 項略過（PostgreSQL、MySQL、Spark 實跑，略過的 2 項是沒有 Trino 與
   BigQuery 模擬器）
-- Windows 上的完整測試（8622057，Windows 11、沒有資料庫引擎）：ruff、pyright 通過，pytest 3028 項通過、145 項略過
+- Windows 上的完整測試（8794d80，2026-12-07；Windows 11、沒有資料庫引擎）：ruff、pyright 通過，pytest 3031 項通過、145 項略過
   （都是需要 PostgreSQL、MySQL、Spark、Trino、BigQuery 或認證管理員的，在 Windows 上還沒跑過）；前端可以建置。
   3573fd6 之後的 commit 只在 Windows 上測過，還沒在有引擎的 Linux 環境跑過
 - 2026-11-21 使用體驗稽核找到的程式錯誤已修（01f6a4c 桌面版與核心、baf7d8b 伺服器端、ac93b7e 桌面版裡的確認、
@@ -124,7 +124,7 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   **還沒在 Windows Server 上安裝過**，驅動只驗證到載入。桌面版的離線安裝檔內附的 WebView2 離線安裝程式在公司內網的電腦上安裝失敗，
   2026-11-28 改成內附 WebView2 的固定版本（040b79e，完整測試 3029 項通過、145 項略過；安裝檔放在 GitHub Release
   `offline-v0.1.0-20261128`（預先發行版）；不必安裝 WebView2；還沒在內網電腦上驗證，見 `desktop/README.md`）。見 README「伺服器的安裝（Windows）」與 `docs/backlog.md` 第三部分的 11
-- 安裝檔的容量（2026-12-06）：桌面版離線安裝檔 514.9 → 485.7 MiB、伺服器版 314.0 → 296.9 MiB（LZMA 字典加大到 64 MB、
+- 安裝檔的容量（2026-12-06，c4aecbb、8794d80）：桌面版離線安裝檔 514.9 → 485.7 MiB、伺服器版 314.0 → 296.9 MiB（LZMA 字典加大到 64 MB、
   不收執行時用不到的檔案）；桌面版一般安裝檔（不含 WebView2）186.2 MiB，離線安裝檔的六成是 WebView2 固定版本。
   桌面版安裝後 882 → 747 MiB（引擎不收重複的 DLL、不帶沒有程式用到的 pyarrow Flight），安裝程式再以 NTFS 的壓縮存放
   （`compact /EXE:LZX`，`desktop/src-tauri/windows/hooks.nsh`），磁碟上約 276 MiB（含 WebView2 約 684 MiB）。驗證到冒煙測試、
