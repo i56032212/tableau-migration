@@ -129,7 +129,8 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   桌面版安裝後 882 → 747 MiB（引擎不收重複的 DLL、不帶沒有程式用到的 pyarrow Flight），安裝程式再以 NTFS 的壓縮存放
   （`compact /EXE:LZX`，`desktop/src-tauri/windows/hooks.nsh`），磁碟上約 276 MiB（含 WebView2 約 684 MiB）。驗證到冒煙測試、
   `deploy/windows/check_installer.py`（安裝檔完整解開、逐檔比對）、以測試用的小安裝程式執行安裝掛鉤、壓縮過的引擎與
-  WebView2 在視窗裡開報表；**這幾份安裝檔還沒實際安裝過，也還沒放上 GitHub Release**，NTFS 壓縮在 Windows 10、機械硬碟
+  WebView2 在視窗裡開報表。三份安裝檔（桌面版離線、桌面版一般、伺服器版）2026-12-07 經使用者同意放在 GitHub Release
+  `offline-v0.1.0-20261207`（預先發行版）；**這幾份安裝檔還沒實際安裝過**，NTFS 壓縮在 Windows 10、機械硬碟
   與冷啟動的表現還沒驗證。試過沒用的（BCJ 濾鏡）、沒有動的（WebView2 的檔案、botocore 的服務定義）與各部分的大小在
   `desktop/README.md`「安裝檔的容量」；要再小得少帶東西（用不到的驅動等），由使用者決定（`docs/backlog.md`「四、待決定」）
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知
