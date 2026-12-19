@@ -442,6 +442,7 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
     # 照原值送回來的欄位不算修改：擁有者送整份表單時只改有變的；管不了這份報表的人連原值也送不了
     # （回應裡有報表的權限）
     assert carol.patch(url, json={"name": "季報", "owner": "carol"}).status_code == 200
+    assert carol.patch(url, json={"owner": "CAROL"}).json()["owner"] == "carol"  # 只差大小寫：不變
     assert bob.patch(url, json={"name": "季報"}).status_code == 403
     assert bob.patch(url, json={}).status_code == 403
 

@@ -798,7 +798,8 @@ def admin_router(
             check_rules(data, body.rules)
         linked = next((w for w in data.workbooks if w.id == record.tableau_workbook), None)
         updates: dict[str, Any] = {"name": name, "project": project}
-        if body.owner is not None:
+        if giving and body.owner is not None:
+            # 只差大小寫的不算換擁有者（上面的權限檢查也沒有把它當成換擁有者）
             updates["owner"] = body.owner
         if body.rules is not None and linked is None:
             updates["rules"] = body.rules
