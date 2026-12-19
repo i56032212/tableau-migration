@@ -503,3 +503,48 @@ def test_scheduler_catalog_follows_report_renames(tmp_path: Path, package: Path)
     assert amy.patch(f"/api/admin/reports/{report}", json={"name": "銷售"}).status_code == 200
     renamed = jobs.catalog().report(report)
     assert renamed is not None and renamed.label == "銷售"
+
+
+def test_owner_schedules_extract_refresh_of_own_report(tmp_path: Path, package: Path) -> None:
+    """報表頁的「萃取更新」：擁有者看得到自己報表的萃取更新工作與可以選的排程，自己新增、立即執行與刪除。"""
+    app = make_app(tmp_path)
+    amy, bob, carol = login(app, "amy"), login(app, "bob"), login(app, "carol")
+    report = publish(amy, package)
+    amy.patch("/api/admin/schedule-settings", json={"timezone": "Asia/Taipei"})
+    daily = amy.post(
+        "/api/admin/schedules", json={"name": "每天", "kind": "Extract", "frequency": DAILY}
+    ).json()
+    amy.post(
+        "/api/admin/schedules", json={"name": "每週一", "kind": "Subscription", "frequency": MONDAY}
+    )
+    url = f"/api/reports/{report}/extract-tasks"
+    # 不是擁有者：看不到，也不能排
+    assert carol.get(url).status_code == 403
+    assert (
+        carol.post(
+            "/api/admin/extract-tasks", json={"report": report, "schedule": daily["id"]}
+        ).status_code
+        == 403
+    )
+    assert amy.patch(f"/api/admin/reports/{report}", json={"owner": "carol"}).status_code == 200
+    # 擁有者：可以選的只有萃取更新用的排程
+    mine = carol.get(url).json()
+    assert mine["extract"] is True and mine["timezone"] == "Asia/Taipei"
+    assert [s["name"] for s in mine["schedules"]] == ["每天"]
+    assert mine["tasks"] == []
+    created = carol.post(
+        "/api/admin/extract-tasks", json={"report": report, "schedule": daily["id"]}
+    )
+    assert created.status_code == 201, created.text
+    tasks = carol.get(url).json()["tasks"]
+    assert [(t["schedule_name"], t["refresh"], t["reports"]) for t in tasks] == [
+        ("每天", "full", [report])
+    ]
+    assert tasks[0]["next_run"]
+    # 立即執行與刪除
+    assert carol.post(f"/api/admin/jobs/{tasks[0]['job']}/run").status_code == 202
+    assert bob.get(url).status_code == 403
+    assert bob.delete(f"/api/admin/extract-tasks/{tasks[0]['id']}").status_code == 403
+    assert carol.delete(f"/api/admin/extract-tasks/{tasks[0]['id']}").status_code == 204
+    assert carol.get(url).json()["tasks"] == []
+    assert carol.get("/api/reports/nope/extract-tasks").status_code == 404

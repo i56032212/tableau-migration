@@ -866,7 +866,13 @@ function WorkbookPermissionsDialog({
   );
 }
 
-function PermissionsDialog({
+/** 權限的對象可以選的使用者與群組（站台管理是整個站台的資料；報表頁的「管理」只有名稱）。 */
+export interface Grantees {
+  users: Pick<SiteUser, "name" | "domain" | "full_name">[];
+  groups: Pick<Group, "name">[];
+}
+
+export function PermissionsDialog({
   title,
   site,
   capabilities,
@@ -876,7 +882,7 @@ function PermissionsDialog({
   onSave,
 }: {
   title: string;
-  site: Site;
+  site: Grantees;
   capabilities: Record<string, string>;
   rules: Rule[];
   locked: boolean;
@@ -985,7 +991,7 @@ function RulesTable({
   rules,
   onChange,
 }: {
-  site: Site;
+  site: Grantees;
   capabilities: Record<string, string>;
   rules: Rule[];
   onChange: (rules: Rule[]) => void;

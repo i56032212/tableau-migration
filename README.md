@@ -1467,6 +1467,19 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
   檢視器工具列的報表名稱都連到這裡。列出這份報表裡你看得到的檢視（dashboard、Story、沒有隱藏的工作表）與資料源、
   Project（導覽路徑，每層可點）、擁有者、修改時間、版本與發布的人、檢視次數；有報表庫時可以把整份報表加入我的最愛。
   `/w/<報表>` 仍然直接開啟第一個 dashboard
+- **報表的管理**（Tableau 內容的動作選單；報表頁的「管理」，`GET /api/reports/{報表}/manage`）：發布到報表庫的報表，
+  管得了它的人在報表頁看到這一區，其他人看不到。
+  - 改名、變更擁有者：站台管理員、報表的擁有者、所在 Project（與上層）的擁有者與 Project Leader。交給別人之後，
+    原來的擁有者除非另外有權限，就不能再管理（也可能看不到）這份報表
+  - 移動：上面這些人或有 Move 能力的人，而且要能發布到目的地的 Project（站台管理員都可以）；對話框只列出可以移去的
+    Project。規則取自 Tableau 的 Permissions 文件（來源見「已知限制與待驗證」）
+  - 權限：有「設定權限」能力的人（擁有者與 Project 的負責人都有）；與站台管理相同的對話框，對象從站台的使用者與群組
+    中選（只看得到名稱，看不到 email）。Project 鎖定權限時不能在報表上設定
+  - 刪除：有「刪除」能力的人；報表與每一版移到報表庫的垃圾桶，站台管理員可以救回
+  - 萃取更新（`GET /api/reports/{報表}/extract-tasks`）：擁有者與 Project 的負責人替這份報表選站台管理員建立的
+    排程（完整或增量）、立即執行、繼續暫停的工作、移除，並看到下次執行的時間與上次執行的結果；排程本身與伺服器上的
+    資料源的萃取更新仍然只有站台管理員能設定
+  - 伺服器拒絕時（例如同一個 Project 裡已經有同名的報表），原因顯示在對話框上面，對話框不關
 - **瀏覽器分頁的標題**：檢視是「view 的名稱 - 報表的名稱」，報表頁是報表的名稱，站台管理、我的訂閱、資料源是頁面的
   名稱；桌面版的視窗標題不跟著變
 
@@ -2497,6 +2510,17 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   不同。驗證到：API 的測試（`service/tests/test_home.py`，含看不到的 Project 不列）、Chromium 的端到端測試
   （`service/tests/test_home_viewer.py`）、在本機的檢視器上以 4 份報表、3 個 Project 實際開啟；**報表多（幾百份）時的
   樣子與速度沒有看過**
+- **報表的管理**（2026-12-19）：誰能做什麼依 Tableau 目前版本的文件（Permissions、Permission Capabilities，
+  https://help.tableau.com/current/server/en-us/permissions.htm 、
+  https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；2026-12-19 讀的是轉址後的目前版本，
+  **不是 2021.2 專屬的文件**）：移動要「擁有者或 Move 能力」加上目的地 Project 的發布權限，刪除與設定權限是能力。
+  **推定的**：改名與變更擁有者誰能做（文件沒有寫明；Manage Content Ownership 那一頁 2026-12-19 開不到）——這裡是
+  擁有者、Project 的負責人與站台管理員；擁有者與 Project 的負責人視為有全部的能力。與 Tableau 不同的：Tableau
+  文件寫移動還要 Creator 或 Explorer（可發布）的站台角色（這裡由發布權限的檢查涵蓋）；新的擁有者只檢查是站台的
+  使用者，沒有檢查站台角色能不能擁有內容；Project 的負責人只要能發布到目的地就能移動（Tableau 寫的是在「他們的
+  Project 之間」移動）；只有報表頁有，首頁的清單沒有動作選單；資料源與 Project 的擁有者不能自己管理。驗證到：
+  API 的測試（`test_site_admin.py`、`test_schedule_admin.py`）、Chromium 的端到端測試（`test_home_viewer.py`）、
+  在本機的檢視器上實際開啟對話框；**沒有與 Tableau Server 並排比對**
 - **發布的名稱**：伺服器上顯示的是發布時填的名稱，但連線的 Initial SQL 的 `[WorkbookName]` 仍代入報表檔裡的名稱
   （Tableau 代入的是伺服器上的名稱還是檔案的名稱沒有查證）
 - **離線安裝檔（驗證到哪裡）**：伺服器版與桌面版的離線安裝檔都是在 Windows 11 上建置的。伺服器版的內容以

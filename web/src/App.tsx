@@ -61,6 +61,7 @@ import {
 } from "./state";
 import { DatasourceView } from "./DatasourceView";
 import { ConnectServerDialog } from "./editor/ConnectServer";
+import { ReportManage } from "./ReportManage";
 import { ChooseTableDialog, DatasourceEditor } from "./editor/DatasourceEditor";
 import { DashboardEditor } from "./editor/DashboardEditor";
 import { Editor } from "./editor/Editor";
@@ -691,9 +692,14 @@ function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
   // 資料源：沒有檢視報表定義的權限時不列（null）
   const [sources, setSources] = useState<DatasourceSummary[] | null>(null);
   const [access, setAccess] = useState<ViewerAccess | null>(null);
+  // 改名、移動、換擁有者之後重新讀取（畫面不先清掉）
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
     setReport(null);
     setError(null);
+  }, [workbook]);
+  useEffect(() => {
+    void revision;
     api
       .workbookSummary(workbook)
       .then(setReport)
@@ -710,7 +716,7 @@ function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
       .access(workbook)
       .then(setAccess)
       .catch(() => setAccess(null));
-  }, [workbook]);
+  }, [workbook, revision]);
   usePageTitle(report?.name);
   if (error)
     return (
@@ -777,6 +783,13 @@ function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
           ))}
         </ul>
       </section>
+      {report.published && me.user && (
+        <ReportManage
+          report={workbook}
+          onChanged={() => setRevision((n) => n + 1)}
+          onDeleted={() => navigate("/")}
+        />
+      )}
       {sources && sources.length > 0 && (
         <section aria-label="資料源">
           <h2>資料源（{sources.length}）</h2>

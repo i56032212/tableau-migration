@@ -448,6 +448,33 @@ def schedule_router(
             raise ScheduleError(f"排程「{schedule.name}」不是{label}的排程")
         return schedule
 
+    @router.get("/api/reports/{report_id}/extract-tasks")
+    def report_tasks(report_id: str, request: Request) -> dict[str, Any]:
+        """報表頁的「萃取更新」（Tableau 內容的「重新整理萃取」）：這份報表的萃取更新工作與可以選的排程。
+        站台管理員與報表的擁有者（含 Project 的負責人）可以看；排程本身只有站台管理員可以建立。"""
+        user = actor(request)
+        report = catalog().report(report_id)
+        if report is None or report_id.startswith("pds:"):
+            raise HTTPException(404, f"找不到報表「{report_id}」")
+        if not is_admin(user) and not owns(user, report_id):
+            raise HTTPException(403, "只有站台管理員與報表的擁有者可以排程萃取更新")
+        data = schedules.data()
+        now = dt.datetime.now(dt.UTC)
+        planned = jobs(data)
+        last = schedules.last_runs()
+        tasks = [task_json(t, data, planned, last, now) for t in data.extract_refreshes]
+        return {
+            "timezone": data.timezone,
+            "scheduler": schedules.status(now),
+            "extract": bool(report.extract_datasources()),
+            "schedules": [
+                schedule_json(s, data, now)
+                for s in data.schedules
+                if s.kind in (None, "Extract") and s.state == "Active"
+            ],
+            "tasks": [t for t in tasks if report_id in t["reports"]],
+        }
+
     @router.post("/api/admin/extract-tasks", status_code=201)
     def create_task(body: TaskCreate, request: Request) -> dict[str, Any]:
         user = actor(request)

@@ -396,3 +396,91 @@ def test_user_email_must_look_like_an_address(tmp_path: Path) -> None:
         "d@example.com"
     )
     assert amy.patch("/api/admin/users/dave", json={"email": ""}).json()["email"] is None
+
+
+def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
+    """報表頁的「管理」：擁有者自己改名、移動、換擁有者、設權限與刪除（Tableau 內容的動作選單）。"""
+    app = make_app(tmp_path)
+    amy, bob, carol = login(app, "amy"), login(app, "bob"), login(app, "carol")
+    published = carol.post(
+        "/api/reports/publish",
+        params={"name": "我的報表", "project": "default"},
+        content=package.read_bytes(),
+        headers={"Content-Type": "application/vnd.tmig.tmigx"},
+    )
+    assert published.status_code == 200, published.text
+    report = published.json()["report"]["id"]
+    url = f"/api/admin/reports/{report}"
+
+    # 擁有者：可以改名、換擁有者、設權限、刪除；沒有可以發布的其他 Project 時不能移動
+    mine = carol.get(f"/api/reports/{report}/manage").json()
+    assert mine["can"] == {
+        "rename": True,
+        "move": False,
+        "owner": True,
+        "permissions": True,
+        "delete": True,
+    }
+    assert (mine["owner"], mine["project_path"], mine["rules"]) == ("carol", "預設", [])
+    assert "projects" not in mine
+    # 要選權限的對象與新的擁有者：站台的使用者與群組，只有名稱
+    assert [u["name"] for u in mine["users"]] == ["amy", "bob", "carol"]
+    assert set(mine["users"][0]) == {"name", "domain", "full_name"}
+    assert [g["name"] for g in mine["groups"]] == ["Sales"]
+    assert "Read" in mine["capabilities"]
+    # 其他人什麼都不能做，也拿不到報表的資料；沒有這份報表是 404
+    assert bob.get(f"/api/reports/{report}/manage").json() == {
+        "can": dict.fromkeys(("rename", "move", "owner", "permissions", "delete"), False)
+    }
+    assert carol.get("/api/reports/nope/manage").status_code == 404
+
+    # 改名：擁有者可以，別人不行；同一個 Project 裡不能同名
+    assert bob.patch(url, json={"name": "x"}).status_code == 403
+    renamed = carol.patch(url, json={"name": "季報"})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "季報"
+    assert any(w["name"] == "季報" for w in carol.get("/api/workbooks").json())
+    # 照原值送回來的欄位不算修改：擁有者送整份表單時只改有變的；管不了這份報表的人連原值也送不了
+    # （回應裡有報表的權限）
+    assert carol.patch(url, json={"name": "季報", "owner": "carol"}).status_code == 200
+    assert bob.patch(url, json={"name": "季報"}).status_code == 403
+    assert bob.patch(url, json={}).status_code == 403
+
+    # 移動：要能發布到目的地的 Project
+    assert carol.patch(url, json={"project": "p-sales"}).status_code == 403
+    rules = [{"grantee": {"kind": "group", "name": "Sales"}, "capabilities": {"Write": "Allow"}}]
+    assert amy.patch("/api/admin/projects/p-sales", json={"rules": rules}).status_code == 200
+    mine = carol.get(f"/api/reports/{report}/manage").json()
+    assert mine["can"]["move"] and mine["projects"] == [{"id": "p-sales", "path": "Sales"}]
+    moved = carol.patch(url, json={"project": "p-sales"})
+    assert moved.status_code == 200 and moved.json()["project_path"] == "Sales"
+    # bob（Viewer）不能發布，也不是擁有者
+    assert bob.patch(url, json={"project": "default"}).status_code == 403
+
+    # 設權限：開放給 bob 檢視
+    assert all(w["id"] != report for w in bob.get("/api/workbooks").json())
+    shared = carol.patch(
+        url,
+        json={
+            "rules": [
+                {"grantee": {"kind": "user", "name": "bob"}, "capabilities": {"Read": "Allow"}}
+            ]
+        },
+    )
+    assert shared.status_code == 200, shared.text
+    assert any(w["id"] == report for w in bob.get("/api/workbooks").json())
+
+    # 換擁有者：要是站台的使用者；交出去之後原來的擁有者就不能管了
+    assert carol.patch(url, json={"owner": "nobody"}).status_code == 422
+    assert carol.patch(url, json={"owner": "bob"}).status_code == 200
+    assert not any(carol.get(f"/api/reports/{report}/manage").json()["can"].values())
+    assert carol.patch(url, json={"name": "y"}).status_code == 403
+    assert carol.delete(url).status_code == 403
+    # 新的擁有者可以刪除
+    assert bob.get(f"/api/reports/{report}/manage").json()["can"]["delete"]
+    assert bob.delete(url).status_code == 204
+    # 修改都記在站台的修改紀錄
+    actions = [c["action"] for c in amy.get("/api/admin/changes").json()]
+    assert {"report.update", "report.permissions", "report.delete"} & set(actions) >= {
+        "report.update",
+        "report.delete",
+    }

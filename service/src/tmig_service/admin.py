@@ -640,15 +640,84 @@ def admin_router(
             and permissions.access(user, rights.entry(record), capability).allowed
         )
 
+    def manages(user: Identity, record: ReportRecord) -> bool:
+        """改名與換擁有者：站台管理員、報表的擁有者、所在 Project（與上層）的擁有者與 Project Leader。
+        Tableau 的文件沒有寫明這兩件事要什麼權限：推定與「擁有者對自己的內容有全部的權限」相同。"""
+        return (
+            is_admin(user)
+            or record.owner.casefold() == user.username.casefold()
+            or leader(user, record.project)
+        )
+
+    def can_move(user: Identity, record: ReportRecord, project_id: str) -> bool:
+        """移到另一個 Project（Tableau 的 Permissions 文件）：站台管理員都可以；其他人要是報表的擁有者、
+        Project 的負責人或有 Move 的能力，而且能發布到目的地的 Project。"""
+        if is_admin(user):
+            return True
+        return may(user, record, "Move") and rights.publish(user, project_id).allowed
+
+    @router.get("/api/reports/{report_id}/manage")
+    def manage_report(report_id: str, request: Request) -> dict[str, Any]:
+        """報表頁的「管理」（Tableau 內容的動作選單）：登入者對這份報表能做的事，以及做這些事要用的清單
+        （可以移去的 Project、站台的使用者與群組）。什麼都不能做的人只拿到全部是 False 的 can。"""
+        user = current_user(request)
+        record = store.get(report_id)
+        if record is None:
+            raise HTTPException(404, f"找不到報表「{report_id}」")
+        can = dict.fromkeys(("rename", "move", "owner", "permissions", "delete"), False)
+        if user is None:
+            return {"can": can}
+        data = site.data()
+        targets = [
+            p for p in data.projects if p.id != record.project and can_move(user, record, p.id)
+        ]
+        can = {
+            "rename": manages(user, record),
+            "move": bool(targets),
+            "owner": manages(user, record),
+            "permissions": may(user, record, "ChangePermissions"),
+            "delete": may(user, record, "Delete"),
+        }
+        if not any(can.values()):
+            return {"can": can}
+        result: dict[str, Any] = {"can": can, **report_json(data, record)}
+        if not can["permissions"]:
+            del result["rules"]
+        if can["move"]:
+            result["projects"] = sorted(
+                ({"id": p.id, "path": project_path(data, p.id)} for p in targets),
+                key=lambda p: p["path"],
+            )
+        if can["owner"] or can["permissions"]:
+            # 權限的對象與新的擁有者要從站台的使用者中選（只給名稱，不給 email）
+            result["users"] = [
+                {"name": u.name, "domain": u.domain, "full_name": u.full_name} for u in data.users
+            ]
+        if can["permissions"]:
+            result["groups"] = [{"name": g.name} for g in data.groups]
+            result["capabilities"] = WORKBOOK_CAPABILITIES
+        return result
+
     @router.patch("/api/admin/reports/{report_id}")
     def update_report(report_id: str, body: ReportPatch, request: Request) -> dict[str, Any]:
         user = actor(request)
         record = store.get(report_id)
         if record is None:
             raise HTTPException(404, f"找不到報表「{report_id}」")
-        structural = body.name is not None or body.project is not None or body.owner is not None
-        if structural and not is_admin(user):
-            raise HTTPException(403, "改名、移動與換擁有者只有站台管理員可以做")
+        renaming = body.name is not None and body.name.strip() != record.name
+        giving = body.owner is not None and body.owner.casefold() != record.owner.casefold()
+        moving = body.project is not None and body.project != record.project
+        if (renaming or giving) and not manages(user, record):
+            raise HTTPException(
+                403, "改名與換擁有者只有報表的擁有者、Project 的負責人與站台管理員可以做"
+            )
+        if moving and body.project is not None and not can_move(user, record, body.project):
+            raise HTTPException(403, "沒有把這份報表移到這個 Project 的權限")
+        if not (renaming or giving or moving or body.rules is not None) and not (
+            manages(user, record) or may(user, record, "ChangePermissions")
+        ):
+            # 什麼都沒改的請求也會回報表的資料（含權限）：只給管得了這份報表的人
+            raise HTTPException(403, "沒有管理這份報表的權限")
         if body.rules is not None and not may(user, record, "ChangePermissions"):
             raise HTTPException(403, "沒有設定這份報表權限的權限")
         data = site.data()

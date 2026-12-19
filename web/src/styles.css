@@ -656,6 +656,15 @@ fieldset.frequency input[type="time"] { font: inherit; padding: 2px 4px; }
 .favorite-item { display: inline-flex; align-items: baseline; gap: 2px; }
 .favorite-item button.link { color: var(--muted); padding: 0 4px; }
 /* 報表頁 */
+.report-manage h3 { font-size: 13px; margin: 16px 0 6px; }
+.manage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.manage-actions button, .manage-extracts table button { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+.manage-actions button:disabled { color: var(--muted); cursor: default; }
+.manage-actions button.danger { background: var(--panel); color: var(--error); border-color: var(--error); }
+.manage-notice { color: #166534; font-size: 13px; margin: 4px 0; }
+/* 修改失敗的原因：對話框還開著，訊息浮在對話框上面 */
+.manage-alert { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 950; max-width: min(640px, 90vw); background: var(--panel); border: 1px solid var(--error); border-radius: 6px; padding: 8px 14px; box-shadow: 0 4px 16px rgb(0 0 0 / 20%); }
+.manage-extracts { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px 8px; margin-top: 12px; }
 .report-title { display: flex; align-items: center; gap: 12px; margin: 16px 0 8px; }
 .report-title h1 { margin: 0; }
 .report-title button.favorite { border: 1px solid var(--line); background: var(--panel); border-radius: 4px; padding: 3px 10px; cursor: pointer; }

@@ -142,6 +142,8 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   第二批：首頁依 Project 瀏覽（`/?project=<代號>`、`GET /api/home/projects`）、排序（名稱、擁有者、最近修改、檢視次數）、
   每份報表的 Project／擁有者／修改時間／檢視次數、報表頁（`/w/<報表>/views`、`GET /api/workbooks/{wb}/summary`）、
   整份報表加入我的最愛與在首頁移除、瀏覽器分頁的標題；還沒有縮圖與格狀的檢視，報表多（幾百份）時沒有看過。
+  第三批：報表頁的「管理」——擁有者與 Project 的負責人自己改名、移動、換擁有者、設權限、刪除，以及替報表排萃取更新
+  （`GET /api/reports/{報表}/manage`、`/extract-tasks`；改名與換擁有者誰能做是推定的，見 README「已知限制與待驗證」）。
   第一批的完整測試（6f7b4fc，Windows、沒有資料庫引擎）：3042 項通過、145 項略過。
   每修一批要同步更新 `docs/server-coverage.md` 的那幾列與開頭的統計
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知
