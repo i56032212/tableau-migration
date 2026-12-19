@@ -40,6 +40,23 @@ def test_viewer_comes_from_the_variable(tmp_path: Path, monkeypatch: pytest.Monk
     assert client.get("/api/workbooks").status_code == 200
 
 
+def test_viewer_pages_are_revalidated_and_assets_are_cached(tmp_path: Path) -> None:
+    """升級之後瀏覽器不能拿舊的 index.html 去找已經不在的資產：頁面每次都重新向伺服器要，檔名帶雜湊的資產長期快取，
+    不在的資產是 404（不是 index.html）。"""
+    dist = _dist(tmp_path / "dist", "頁面")
+    (dist / "assets").mkdir()
+    (dist / "assets" / "index-abc123.js").write_text("// 程式", encoding="utf-8")
+    client = TestClient(create_app(FIXTURES, dist))
+    for path in ("/", "/w/superstore_demo/d/x", "/views/Workbook/Sheet", "/app.js"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache", path
+    asset = client.get("/assets/index-abc123.js")
+    assert asset.status_code == 200 and "immutable" in asset.headers["cache-control"]
+    assert client.get("/assets/index-old999.js").status_code == 404
+    assert client.get("/api/nope").status_code == 404
+
+
 def test_web_option_wins_over_the_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(WEB_DIST_ENV, str(_dist(tmp_path / "env", "環境變數")))
     client = TestClient(create_app(FIXTURES, _dist(tmp_path / "option", "指令")))

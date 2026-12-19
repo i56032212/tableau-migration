@@ -1432,6 +1432,14 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
   （Tableau 的 `:embed`、`:toolbar`、`:tabs`、`:refresh`…）不是篩選，目前沒有作用。網址參數轉成的狀態與篩選控制項
   送出的相同，查詢時照樣檢查：列層級權限的欄位不接受（見「列層級權限」）。網址指定了篩選時，開啟的是它，不換成
   我的預設自訂檢視
+- **Tableau 的舊連結**（`tmig_service.tableau_links`、`GET /api/tableau-view`）：移轉之前留在信件、入口網站與書籤裡的
+  連結（`https://<server>/views/<workbook>/<view>?Region=West`，或 `/#/views/…`、`/t/<站台>/views/…`、
+  `/#/site/<站台>/views/…`）開到新平台時，檢視器找出對應的報表與 view，換到自己的網址（`/w/<報表>/d|s|story/<id>`），
+  查詢字串照搬，所以網址參數的篩選照樣套用；新平台接手原來的主機名稱之後，舊連結不必改。對應的依據，依可靠的
+  程度：從 Tableau Server 匯出的網址名稱（權限檔 workbook 的 `content_url`、view 的 `view_url_name`；cases.yaml 的
+  `tableau_views_url` 與 `sheets` 的 `view`），沒有時依名稱推定（Tableau 的網址名稱是名稱去掉空白與標點：兩邊都只留
+  文字與數字、不分大小寫之後相同才算）。只在登入者看得到的報表與 view 中找；有兩個以上符合時不猜。找不到報表、
+  或找到報表但找不到 view 時顯示說明（後者附報表的連結），不自己換到別的 view
 - **分享**（Tableau 的「分享」＞複製連結；`POST /api/workbooks/{wb}/views/{view}/shares`）：工具列的「分享」給這個檢視的
   連結。檢視改過（篩選、參數、選取、動作…）時，查詢服務記下目前的狀態（報表庫的 `viewer/shares.json`），連結帶著
   它的代號（`?:share=<代號>`），開啟的人看到相同的檢視——以他自己的身分查詢（權限與列層級權限照套，要能檢視建立
@@ -2454,8 +2462,12 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   沒有查證）；認不得的參數在工具列說明（Tableau 不說明）；量值欄位（例如 `?Sales=100`）當作逐列的值篩選；只能指定
   要包含的值，沒有範圍與排除的寫法；`:embed`、`:toolbar`、`:tabs`、`:refresh` 等選項沒有作用。**Tableau 網址的路徑
   不同**：Tableau 是 `/views/<workbook>/<view>`（或 `/#/views/…`、`/t/<站台>/views/…`），本平台是
-  `/w/<報表>/d|s|story/<id>`，移轉之前留在信件與入口網站裡的連結要改主機與路徑才開得到（查詢字串可以照搬），依
-  Tableau Server 匯出的網址名稱（權限檔的 `content_url`、`view_url_name`）轉址還沒做。分享：只有複製連結，沒有
+  `/w/<報表>/d|s|story/<id>`；Tableau 的路徑開到新平台時換到對應的 view（見「檢視者的工具」的「Tableau 的舊連結」）。
+  這個對應**沒有拿公司真正的連結試過**：依名稱推定的規則（去掉空白與標點）是推定的，名稱不是英數字的 workbook 與
+  view Tableau 另外編網址名稱（例如 `sheet0`），沒有 Tableau Server 匯出的網址名稱就對不上；發布到報表庫的報表要
+  連到 Tableau 的 workbook（匯入 Tableau 的權限時）才有匯出的網址名稱。自訂檢視的網址（`/views/<workbook>/<view>/
+  <使用者>/<自訂檢視>`）開啟的是原始的檢視；`.pdf`、`.png`、`.csv` 結尾的匯出網址、`/#/workbooks/<編號>` 這類
+  Tableau Server 自己的頁面不支援；要新平台接手原來的主機名稱（或把連結的主機改掉）。分享：只有複製連結，沒有
   內嵌碼、不能分享給指定的使用者；改篩選後瀏覽器的網址列不變（要按「分享」）；記下的狀態不會過期也不清理；
   剪貼簿在非 https 的網站上（改用舊的複製指令）沒有實測。驗證到：核心與 API 的測試（含 view 層級的權限）、
   Chromium 的端到端測試（`service/tests/test_share_viewer.py`）、在本機的檢視器上實際開啟

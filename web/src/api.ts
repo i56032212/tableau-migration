@@ -19,6 +19,7 @@ import type {
   ServerProject,
   ServerReport,
   ServerStatus,
+  TableauView,
   UrlState,
   WorkbookSummary,
 } from "./types";
@@ -89,6 +90,12 @@ export const api = {
   workbooks: () => request<WorkbookSummary[]>("/api/workbooks"),
   ir: (id: string) => request<IR>(`${wb(id)}/ir`),
   cases: (id: string) => request<CaseInfo[]>(`${wb(id)}/cases`),
+  /** Tableau 的網址（/views/<workbook>/<view>）對應的報表與 view：移轉之前的連結換到這裡的網址 */
+  tableauView: (workbook: string, view: string | null) => {
+    const query = new URLSearchParams({ workbook });
+    if (view) query.set("view", view);
+    return request<TableauView>(`/api/tableau-view?${query.toString()}`);
+  },
   /** 檢視的網址參數（Tableau 的 ?欄位=值）→ 篩選與參數狀態；query 是查詢字串（不含 ?，見 state.ts 的 filterQuery） */
   urlState: (id: string, query: string) => request<UrlState>(`${wb(id)}/url-state?${query}`),
   /** options.query：查詢的代號（可以以 stopQuery 停止伺服器上的查詢）；options.signal：中止這個請求 */

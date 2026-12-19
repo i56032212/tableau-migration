@@ -114,6 +114,57 @@ def test_url_parameters_filter_the_view(tmp_path: Path) -> None:
         browser.close()
 
 
+def test_tableau_links_open_the_view(tmp_path: Path) -> None:
+    """移轉之前的 Tableau 連結（/views/<workbook>/<view>、/#/views/…、/t/<站台>/views/…）換到對應的 view，
+    查詢字串照搬（網址參數的篩選照樣套用）；找不到時說明。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    one = "document.querySelectorAll('.worksheet[data-loading=\"false\"]').length === 1"
+    with running_server(demo_fixtures(tmp_path), DIST) as url, sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1400, "height": 1000})
+
+        # /views/<workbook>/<view>?欄位=值
+        page.goto(f"{url}/views/superstore_demo/SalesbyRegion?Region=West")
+        page.wait_for_url(f"{url}/w/superstore_demo/s/ws_sales_by_region?Region=West")
+        page.wait_for_function(one)
+        expect(row_count(page, SALES)).to_have_text("2 列")
+
+        # Tableau Server 網址列上的寫法：/#/site/<站台>/views/…；:iid 這類選項不是篩選
+        page.goto(f"{url}/#/site/acme/views/superstore_demo/MonthlyProfit?:iid=1&Region=West")
+        page.wait_for_url(
+            re.compile(r"/w/superstore_demo/s/ws_monthly_profit\?:iid=1&Region=West$")
+        )
+        page.wait_for_function(one)
+        expect(row_count(page, "ws_monthly_profit")).to_have_text("10 列")
+        expect(page.locator(".url-note")).to_have_count(0)
+        # 轉址不留紀錄：按「上一頁」不會又轉回來
+        page.go_back()
+        page.wait_for_url(re.compile(r"/w/superstore_demo/s/ws_sales_by_region\?Region=West$"))
+
+        # /t/<站台>/views/<workbook>：只有 workbook 時開啟報表
+        page.goto(f"{url}/t/acme/views/superstore_demo")
+        page.wait_for_url(re.compile(r"/w/superstore_demo"))
+        page.wait_for_function(LOADED)
+
+        # 找得到報表、找不到 view：說明並給報表的連結，不自己換到別的 view
+        page.goto(f"{url}/views/superstore_demo/OldSheet?Region=West")
+        expect(page.get_by_role("heading", name="找不到這個 view")).to_be_visible()
+        expect(page.locator("main")).to_contain_text("/views/superstore_demo/OldSheet")
+        page.get_by_role("link", name="開啟報表「superstore_demo」").click()
+        page.wait_for_url(f"{url}/w/superstore_demo?Region=West")
+        page.wait_for_function(LOADED)
+        expect(row_count(page, SALES)).to_have_text("2 列")
+
+        # 找不到報表
+        page.goto(f"{url}/views/NoSuchWorkbook/Sheet1")
+        expect(page.get_by_role("heading", name="找不到這個連結對應的報表")).to_be_visible()
+        expect(page.locator("main")).to_contain_text("找不到 Tableau 的 workbook「NoSuchWorkbook」")
+        page.get_by_role("link", name="回到報表清單").click()
+        page.wait_for_url(f"{url}/")
+        browser.close()
+
+
 def test_share_link_carries_the_view_state(tmp_path: Path) -> None:
     """有報表庫與登入者：改過的檢視的連結帶著狀態的代號；另一位使用者開啟時看到相同的檢視。"""
     from playwright.sync_api import expect, sync_playwright

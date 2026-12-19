@@ -10,6 +10,8 @@ API：
 - ``POST /api/queries/{id}/cancel``：停止 render 的查詢（render 以 ``X-Tmig-Query`` 標出代號，見 tmig_service.query_stop）
 - ``POST /api/workbooks/{wb}/fields/{field}/domain``：篩選器的可選值，或最小值與最大值
 - ``GET  /api/workbooks/{wb}/cases``：cases.yaml 的篩選組合（已轉成篩選狀態），供檢視器切換
+- ``GET  /api/tableau-view?workbook=…&view=…``：Tableau 的網址（``/views/<workbook>/<view>``）對應的報表與 view
+  （見 tmig_service.tableau_links；檢視器開到 Tableau 的路徑時換到自己的網址）
 - ``GET  /api/workbooks/{wb}/url-state?欄位=值``：檢視的網址參數（Tableau 的 ``?Region=West``）轉成篩選與參數狀態；
   認不得的參數略過並附原因（見 tmig.verify.cases.url_state）
 - ``GET  /api/workbooks/{wb}/files/{path}``：報表的圖片（圖片區塊與圖片按鈕；.twbx 內或報表套件的 files/）
@@ -50,7 +52,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from tmig.access.permissions import ADMIN_ROLES, decide
+from tmig.access.permissions import ADMIN_ROLES, WorkbookEntry, decide
 from tmig.catalog import Catalog, Report, workbook_url_name
 from tmig.data import initial_sql
 from tmig.data.cancel import QueryCancelled
@@ -841,6 +843,99 @@ def create_app(
             )
         return result
 
+    @app.get("/api/tableau-view")
+    def tableau_view(workbook: str, user: User, view: str | None = None) -> dict[str, Any]:
+        """Tableau 的網址（``/views/<workbook>/<view>``）對應的報表與 view：移轉之前留在信件與入口網站裡的
+        連結，換到這裡的網址。只在登入者看得到的報表與 view 中找；找不到報表時 404。找到報表但找不到 view 時
+        kind、id 為 None（檢視器說明並給報表的連結，不自己換到別的 view）。
+
+        matched、view_matched：exported 是依 Tableau Server 匯出的網址名稱，name 是依名稱推定的
+        （見 tmig_service.tableau_links）。"""
+        from tmig_service import tableau_links
+
+        reports: list[
+            tuple[tuple[str, Loaded, Grant, WorkbookEntry | None], tableau_links.Named]
+        ] = []
+        for name in workspace.names():
+            loaded = workspace.get(name)
+            grant = grant_for(loaded, user)
+            if not grant.allowed:
+                continue
+            entry = (
+                rights.entry(loaded.published)
+                if loaded.published is not None
+                else authorizer.entry(loaded.directory, loaded.ir)
+                if authorizer.permissions is not None
+                else None
+            )
+            known = tableau_links.named(
+                [
+                    entry.content_url if entry is not None else None,
+                    workbook_url_name(loaded.directory),
+                ],
+                [name, loaded.name, loaded.ir.workbook.name],
+            )
+            reports.append(((name, loaded, grant, entry), known))
+        found = tableau_links.find(reports, workbook)
+        if found is None:
+            raise HTTPException(404, f"找不到 Tableau 的 workbook「{workbook}」對應的報表")
+        (name, loaded, grant, entry), matched = found
+        result: dict[str, Any] = {
+            "workbook": name,
+            "name": loaded.name,
+            "matched": matched,
+            "kind": None,
+            "id": None,
+            "view_name": None,
+            "view_matched": None,
+        }
+        if not view:
+            return result
+        ir = loaded.ir
+        exported: dict[str, list[str]] = {}
+        for item in entry.views if entry is not None else []:
+            if item.view_url_name:
+                exported.setdefault(item.name, []).append(item.view_url_name)
+        by_sheet: dict[str, str] = {}
+        cases_path = loaded.directory / "cases.yaml"
+        if cases_path.is_file():
+            try:
+                by_sheet = {s.worksheet: s.view for s in load_cases(cases_path).sheets}
+            except CasesError:
+                by_sheet = {}
+        views: list[tuple[tuple[str, str, str], tableau_links.Named]] = []
+        for board in ir.dashboards:
+            if grant.dashboard_allowed(board.name):
+                views.append(
+                    (
+                        ("d", board.id, board.name),
+                        tableau_links.named(exported.get(board.name, []), [board.name]),
+                    )
+                )
+        for sheet in ir.worksheets:
+            if grant.worksheet_allowed(ir, sheet.id):
+                views.append(
+                    (
+                        ("s", sheet.id, sheet.name),
+                        tableau_links.named(
+                            [*exported.get(sheet.name, []), by_sheet.get(sheet.id)], [sheet.name]
+                        ),
+                    )
+                )
+        for story in ir.stories:
+            if grant.story_allowed(story.name):
+                views.append(
+                    (
+                        ("story", story.id, story.name),
+                        tableau_links.named(exported.get(story.name, []), [story.name]),
+                    )
+                )
+        target = tableau_links.find(views, view)
+        if target is not None:
+            (kind, view_id, view_name), view_matched = target
+            result.update(kind=kind, id=view_id, view_name=view_name, view_matched=view_matched)
+        return result
+
     @app.get("/api/workbooks/{wb}/ir")
     def workbook_ir(wb: str, user: User) -> dict[str, Any]:
         """檢視器用的報表定義。報表的名稱是給人看的名稱（發布的報表是發布時填的名稱，見 Loaded.name）：
@@ -1459,14 +1554,23 @@ def create_app(
     if dist.is_dir():
         index_html = dist / "index.html"
 
+        # 檢視器的頁面每次都重新向伺服器要（no-cache；index.html 只有幾百個位元組）：沒有這個標頭時瀏覽器會
+        # 自己估一段時間不問，伺服器升級之後還拿舊的 index.html 去找已經不在的資產。資產（assets/）的檔名帶
+        # 內容的雜湊，內容不會變，可以長期快取；找不到時回 404，不回 index.html（否則舊頁面把它當成程式載入）
+        revalidate = {"Cache-Control": "no-cache"}
+        forever = {"Cache-Control": "public, max-age=31536000, immutable"}
+
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str) -> FileResponse:
             if path.startswith("api/"):
                 raise HTTPException(404, "找不到 API")
+            hashed = path.startswith("assets/")
             target = (dist / path).resolve()
             if path and target.is_file() and dist.resolve() in target.parents:
-                return FileResponse(target)
-            return FileResponse(index_html)
+                return FileResponse(target, headers=forever if hashed else revalidate)
+            if hashed:
+                raise HTTPException(404, "找不到檔案")
+            return FileResponse(index_html, headers=revalidate)
 
     return app
 

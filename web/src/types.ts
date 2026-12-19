@@ -572,6 +572,17 @@ export interface CaseInfo {
   state: QueryState;
 }
 
+/** Tableau 的網址（/views/<workbook>/<view>）對應的報表與 view；找到報表但找不到 view 時 kind、id 為 null。 */
+export interface TableauView {
+  workbook: string;
+  name: string;
+  matched: "exported" | "name";
+  kind: "d" | "s" | "story" | null;
+  id: string | null;
+  view_name: string | null;
+  view_matched: "exported" | "name" | null;
+}
+
 /** 檢視的網址參數（Tableau 的 ?欄位=值）轉成的狀態，與沒有套用的參數（名稱與原因）。 */
 export interface UrlState {
   state: QueryState;

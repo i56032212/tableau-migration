@@ -66,7 +66,7 @@ import { Editor } from "./editor/Editor";
 import { StoryEditor } from "./editor/StoryEditor";
 import { DatasourceFrame, DesktopMenuBar, type TabKind, WorkspaceContext, type WorkspaceInfo } from "./editor/Workspace";
 import { StoryView } from "./Story";
-import type { CaseInfo, DatasourceSummary, IR, Me, WorkbookSummary } from "./types";
+import type { CaseInfo, DatasourceSummary, IR, Me, TableauView, WorkbookSummary } from "./types";
 import { PageControl, pagesOf } from "./PageControl";
 import { PageSetupDialog, type PagesPrinting } from "./PageSetup";
 import { SheetControls } from "./SheetControls";
@@ -74,12 +74,14 @@ import { WorksheetView } from "./WorksheetView";
 
 // 路由：/、/w/<報表>、/w/<報表>/d/<dashboard>、/w/<報表>/s/<工作表>、/w/<報表>/story/<Story>、
 // /w/<報表>/ds/<資料源>、/w/<報表>/edit/<工作表>（桌面版的編輯器）、/admin/<分頁>（站台管理）、/subscriptions（我的訂閱）、/datasources（資料源）；?case=<篩選組合>
-// 檢視的網址參數（與 Tableau 相同）：?欄位=值（多個值以逗號分隔）篩選、?參數=值 設定參數；:share=<代號> 是分享連結帶的檢視狀態
+// 檢視的網址參數（照 Tableau 的寫法）：?欄位=值（多個值以逗號分隔）篩選、?參數=值 設定參數；:share=<代號> 是分享連結帶的檢視狀態
+// Tableau 的網址（移轉之前的連結）：/views/<workbook>/<view>、/t/<站台>/views/…、/#/views/…、/#/site/<站台>/views/… → 換到對應的 view
 type Route =
   | { page: "home" }
   | { page: "admin"; tab?: string }
   | { page: "subscriptions" }
   | { page: "datasources" }
+  | { page: "tableau"; workbook: string; view: string | null }
   | { page: "workbook"; workbook: string }
   | { page: "dashboard"; workbook: string; dashboard: string }
   | { page: "sheet"; workbook: string; worksheet: string }
@@ -95,6 +97,9 @@ function parseRoute(path: string): Route {
   if (parts[0] === "admin") return { page: "admin", tab: parts[1] };
   if (parts[0] === "subscriptions") return { page: "subscriptions" };
   if (parts[0] === "datasources") return { page: "datasources" };
+  // Tableau 的網址：/views/<workbook>/<view>（後面自訂檢視的部分不看）、/t/<站台>/views/…（只有一個站台，站台不看）
+  const views = parts[0] === "views" ? 1 : parts[0] === "t" && parts[2] === "views" ? 3 : 0;
+  if (views && parts[views]) return { page: "tableau", workbook: parts[views], view: parts[views + 1] ?? null };
   if (parts[0] === "w" && parts[1]) {
     if (parts[2] === "d" && parts[3]) return { page: "dashboard", workbook: parts[1], dashboard: parts[3] };
     if (parts[2] === "s" && parts[3]) return { page: "sheet", workbook: parts[1], worksheet: parts[3] };
@@ -135,6 +140,22 @@ export function navigate(to: string) {
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
+/** 換到另一個網址，不留下目前這一頁的紀錄（按「上一頁」不會回到轉址的那一頁）。 */
+function redirect(to: string) {
+  window.history.replaceState(null, "", to);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+/**
+ * Tableau Server 網址列上的寫法（/#/views/<workbook>/<view>?…、/#/site/<站台>/views/…）：# 之後的部分不會送到
+ * 伺服器，在這裡換成路徑的寫法（/views/…），再交給一般的路由。
+ */
+function adoptTableauHash() {
+  if (window.location.pathname !== "/") return;
+  const match = /^#\/(?:site\/[^/?]+\/)?(views\/[^?]+)(\?.*)?$/.exec(window.location.hash);
+  if (match) window.history.replaceState(null, "", `/${match[1]}${match[2] ?? ""}`);
+}
+
 function Link({ to, children, className }: { to: string; children: React.ReactNode; className?: string }) {
   return (
     <a
@@ -152,7 +173,10 @@ function Link({ to, children, className }: { to: string; children: React.ReactNo
 }
 
 export function App() {
-  const [location, setLocation] = useState(() => ({ path: window.location.pathname, search: window.location.search }));
+  const [location, setLocation] = useState(() => {
+    adoptTableauHash();
+    return { path: window.location.pathname, search: window.location.search };
+  });
   useEffect(() => {
     const update = () => setLocation({ path: window.location.pathname, search: window.location.search });
     window.addEventListener("popstate", update);
@@ -176,6 +200,8 @@ export function App() {
             <MySubscriptionsPage go={navigate} />
           ) : route.page === "datasources" ? (
             <DatasourcesPage go={navigate} />
+          ) : route.page === "tableau" ? (
+            <TableauLink workbook={route.workbook} view={route.view} search={location.search} />
           ) : (
             <WorkbookPage route={route} caseName={caseName} search={location.search} me={me} />
           )}
@@ -183,6 +209,64 @@ export function App() {
       )}
     </SessionGate>
   );
+}
+
+/**
+ * Tableau 的網址（移轉之前留在信件、入口網站與書籤裡的連結）：找出對應的報表與 view，換到這裡的網址，查詢字串
+ * 照搬（?欄位=值 的篩選照樣套用）。找不到時說明，不猜。
+ */
+function TableauLink({ workbook, view, search }: { workbook: string; view: string | null; search: string }) {
+  const [missing, setMissing] = useState<string | null>(null);
+  const [report, setReport] = useState<TableauView | null>(null);
+  useEffect(() => {
+    let stale = false;
+    setMissing(null);
+    setReport(null);
+    api
+      .tableauView(workbook, view)
+      .then((found) => {
+        if (stale) return;
+        if (found.kind && found.id) redirect(`${viewPath(found.workbook, found.kind, found.id)}${search}`);
+        else if (!view) redirect(`/w/${encodeURIComponent(found.workbook)}${search}`);
+        else setReport(found);
+      })
+      .catch((e: unknown) => {
+        if (!stale) setMissing(errorText(e));
+      });
+    return () => {
+      stale = true;
+    };
+  }, [workbook, view, search]);
+  const address = `/views/${workbook}${view ? `/${view}` : ""}`;
+  if (report)
+    return (
+      <main className="tableau-link">
+        <h1>找不到這個 view</h1>
+        <p>
+          這個 Tableau 連結（<code>{address}</code>）對應到報表「{report.name}」，但報表裡找不到「{view}」這個
+          view：可能已經改名或移除，或你沒有它的權限。
+        </p>
+        <p>
+          <Link to={`/w/${encodeURIComponent(report.workbook)}${search}`}>開啟報表「{report.name}」</Link>
+          {"　"}
+          <Link to="/">回到報表清單</Link>
+        </p>
+      </main>
+    );
+  if (missing)
+    return (
+      <main className="tableau-link">
+        <h1>找不到這個連結對應的報表</h1>
+        <p>
+          這是 Tableau 的連結（<code>{address}</code>）：{missing}。報表可能還沒有移轉過來、名稱對不上，或你沒有
+          它的權限。
+        </p>
+        <p>
+          <Link to="/">回到報表清單</Link>
+        </p>
+      </main>
+    );
+  return <main>載入中…</main>;
 }
 
 /** 桌面版：讓外殼的選單呼叫檢視器，並顯示伺服器的對話框（登入、從伺服器開啟、發布）。 */
@@ -438,7 +522,10 @@ function WorkbookPage({
   search,
   me,
 }: {
-  route: Exclude<Route, { page: "home" } | { page: "admin" } | { page: "subscriptions" } | { page: "datasources" }>;
+  route: Exclude<
+    Route,
+    { page: "home" } | { page: "admin" } | { page: "subscriptions" } | { page: "datasources" } | { page: "tableau" }
+  >;
   caseName: string | null;
   /** 網址的查詢字串：?欄位=值 的篩選與 :share（分享連結帶的檢視狀態） */
   search: string;

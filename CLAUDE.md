@@ -136,7 +136,9 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   `desktop/README.md`「安裝檔的容量」；要再小得少帶東西（用不到的驅動等），由使用者決定（`docs/backlog.md`「四、待決定」）
 - 2026-12-19 開始依 `docs/server-coverage.md`「十四、對移轉影響最大的差異」修伺服器端與 Tableau Server 的差異。第一批：
   檢視的網址參數篩選（`?Region=West`，`tmig.verify.cases.url_state`）與工具列的「分享」（連結帶著目前的檢視狀態，
-  `:share`）。規則依對 Tableau 的了解實作，沒有與 Tableau 並排比對；**Tableau 舊連結的路徑（`/views/…`）還沒有轉址**。
+  `:share`），以及 Tableau 舊連結的路徑（`/views/<workbook>/<view>`、`/#/views/…`）換到對應的 view
+  （`tmig_service.tableau_links`；有 Tableau Server 匯出的網址名稱時以它為準，沒有時依名稱推定）。規則依對 Tableau 的
+  了解實作，**沒有與 Tableau 並排比對，也沒有拿公司真正的連結試過**。順便修了檢視器頁面的快取標頭（升級後不會拿到舊頁面）。
   每修一批要同步更新 `docs/server-coverage.md` 的那幾列與開頭的統計
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知
   使用者後，使用者決定照樣把離線安裝檔發布到公開的 Release；repo 的公開與否由使用者決定，不要自己改，也不要在
