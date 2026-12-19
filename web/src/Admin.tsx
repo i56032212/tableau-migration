@@ -89,6 +89,27 @@ interface Change {
   fields?: string[];
 }
 
+/** 有效權限：一位使用者對一份報表每一項能力的結果與原因。 */
+export interface Effective {
+  user: string;
+  full_name: string | null;
+  site_role: string | null;
+  groups: string[];
+  capabilities: { capability: string; label: string; allowed: boolean; reason: string }[];
+  /** 不顯示分頁的 workbook：每個 view 看不看得到 */
+  views?: { name: string; allowed: boolean }[];
+}
+interface UsageItem {
+  visits: number;
+  users: number;
+  last: string | null;
+}
+interface Usage {
+  since: string;
+  /** 伺服器有沒有在記使用紀錄 */
+  recording: boolean;
+  workbooks: (UsageItem & { workbook: string; name: string; views: (UsageItem & { view: string; kind: string })[] })[];
+}
 const json = (body: unknown) => ({ body: JSON.stringify(body) });
 const adminApi = {
   site: () => request<Site>("/api/admin/site"),
@@ -106,6 +127,15 @@ const adminApi = {
     }),
   createUser: (body: Record<string, unknown>) =>
     request<SiteUser>("/api/admin/users", { method: "POST", ...json(body) }),
+  effective: (target: { report: string } | { workbook: string }, user: Grantees["users"][number]) =>
+    request<Effective>(
+      `/api/admin/effective?${new URLSearchParams({
+        ...target,
+        user: user.name,
+        ...(user.domain ? { domain: user.domain } : {}),
+      })}`,
+    ),
+  usage: (days: number) => request<Usage>(`/api/usage?days=${days}`),
   updateUser: (user: SiteUser, body: Record<string, unknown>) =>
     request<SiteUser>(userPath(user), { method: "PATCH", ...json(body) }),
   deleteUser: (user: SiteUser) => request<void>(userPath(user), { method: "DELETE" }),
@@ -186,7 +216,7 @@ const ACTION_NAMES: Record<string, string> = {
   "subscription.delete": "刪除訂閱",
 };
 
-type Tab = "content" | "users" | "groups" | "schedules" | "tasks" | "runs" | "changes";
+type Tab = "content" | "users" | "groups" | "schedules" | "tasks" | "runs" | "usage" | "changes";
 const TABS: [Tab, string][] = [
   ["content", "內容與權限"],
   ["users", "使用者"],
@@ -194,6 +224,7 @@ const TABS: [Tab, string][] = [
   ["schedules", "排程"],
   ["tasks", "工作"],
   ["runs", "執行紀錄"],
+  ["usage", "使用統計"],
   ["changes", "修改紀錄"],
 ];
 
@@ -289,6 +320,7 @@ export function AdminPage({ me, tab, go }: { me: Me; tab?: string; go: (to: stri
       {(current === "schedules" || current === "tasks" || current === "runs") && (
         <ScheduleTabs tab={current} go={go} notify={notify} />
       )}
+      {current === "usage" && <UsageTab />}
       {current === "changes" && <ChangesTab />}
     </main>
   );
@@ -406,6 +438,7 @@ function ContentTab({ site, run }: { site: Site; run: Run }) {
           locked={editing.report.locked}
           onClose={close}
           onSave={(rules) => run(() => adminApi.updateReport(editing.report.id, { rules }), "已更新權限")}
+          effective={(user) => adminApi.effective({ report: editing.report.id }, user)}
         />
       )}
       {editing?.kind === "workbook-permissions" && (
@@ -846,6 +879,7 @@ function WorkbookPermissionsDialog({
             />
           </div>
         ))}
+      <EffectivePermissions site={site} load={(user) => adminApi.effective({ workbook: workbook.id }, user)} />
       <div className="dialog-actions">
         <button
           type="button"
@@ -880,6 +914,7 @@ export function PermissionsDialog({
   locked,
   onClose,
   onSave,
+  effective,
 }: {
   title: string;
   site: Grantees;
@@ -888,10 +923,13 @@ export function PermissionsDialog({
   locked: boolean;
   onClose: () => void;
   onSave: (rules: Rule[]) => Promise<boolean>;
+  /** 查一位使用者的有效權限（有給才顯示這一區） */
+  effective?: (user: Grantees["users"][number]) => Promise<Effective>;
 }) {
   const [draft, setDraft] = useState(rules);
   return (
     <Modal title={title} onClose={onClose} wide>
+      {effective && <EffectivePermissions site={site} load={effective} />}
       {locked ? (
         <p className="hint">這個 Project 鎖定權限：報表的權限要在 Project 上設定（報表的預設權限）。</p>
       ) : (
@@ -908,6 +946,82 @@ export function PermissionsDialog({
         </>
       )}
     </Modal>
+  );
+}
+
+/**
+ * 有效權限（Tableau 權限對話框下半部的 effective permissions）：選一位使用者，看他對這份報表每一項能力最後是允許
+ * 還是拒絕，以及原因（站台角色、擁有者、哪一條規則）。依已經儲存的規則，不含對話框裡還沒儲存的修改。
+ */
+function EffectivePermissions({
+  site,
+  load,
+}: {
+  site: Grantees;
+  load: (user: Grantees["users"][number]) => Promise<Effective>;
+}) {
+  const [chosen, setChosen] = useState("");
+  const [result, setResult] = useState<Effective | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = (u: Grantees["users"][number]) => `${u.domain ?? ""}\\${u.name}`;
+  const pick = (value: string) => {
+    setChosen(value);
+    setResult(null);
+    setError(null);
+    const user = site.users.find((u) => key(u) === value);
+    if (user)
+      load(user)
+        .then(setResult)
+        .catch((e: Error) => setError(e.message));
+  };
+  return (
+    <div className="effective" role="group" aria-label="有效權限">
+      <label>
+        有效權限：
+        <select aria-label="查看有效權限的使用者" value={chosen} onChange={(e) => pick(e.target.value)}>
+          <option value="">選一位使用者，看他最後的權限與原因…</option>
+          {site.users.map((u) => (
+            <option key={key(u)} value={key(u)}>
+              {u.full_name ? `${u.name}（${u.full_name}）` : u.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {error && <p className="error">{error}</p>}
+      {result && (
+        <>
+          <p className="hint">
+            {result.user}：站台角色 {ROLE_NAMES[result.site_role ?? ""] ?? result.site_role ?? "—"}；群組{" "}
+            {result.groups.join("、") || "—"}。依已經儲存的規則，不含這裡還沒儲存的修改。
+          </p>
+          <table className="admin-table effective-table">
+            <thead>
+              <tr>
+                <th>能力</th>
+                <th>結果</th>
+                <th>原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.capabilities.map((c) => (
+                <tr key={c.capability} data-capability={c.capability}>
+                  <td>{c.label}</td>
+                  <td className={c.allowed ? "run-ok" : "run-failed"}>{c.allowed ? "允許" : "拒絕"}</td>
+                  <td>{c.reason}</td>
+                </tr>
+              ))}
+              {result.views?.map((v) => (
+                <tr key={`view:${v.name}`}>
+                  <td>檢視 view「{v.name}」</td>
+                  <td className={v.allowed ? "run-ok" : "run-failed"}>{v.allowed ? "允許" : "拒絕"}</td>
+                  <td>{v.allowed ? "" : "workbook 或這個 view 的規則不允許"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -1123,6 +1237,7 @@ function RulesTable({
 function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
   const [adding, setAdding] = useState(false);
   const [groupsOf, setGroupsOf] = useState<SiteUser | null>(null);
+  const [editing, setEditing] = useState<SiteUser | null>(null);
   const [removing, setRemoving] = useState<SiteUser | null>(null);
   const [filter, setFilter] = useState("");
   const shown = site.users.filter((u) =>
@@ -1187,6 +1302,9 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
               </td>
               <td>{user.groups.filter((g) => g !== "All Users").join("、")}</td>
               <td className="actions">
+                <button type="button" className="link" onClick={() => setEditing(user)}>
+                  編輯
+                </button>
                 <button type="button" className="link" onClick={() => setGroupsOf(user)}>
                   群組
                 </button>
@@ -1204,6 +1322,7 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
         </tbody>
       </table>
       {adding && <NewUserDialog site={site} onClose={() => setAdding(false)} run={run} />}
+      {editing && <EditUserDialog user={editing} onClose={() => setEditing(null)} run={run} />}
       {groupsOf && (
         <ChecklistDialog
           title={`「${groupsOf.name}」的群組`}
@@ -1226,6 +1345,42 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
         />
       )}
     </section>
+  );
+}
+
+/** 修改使用者的顯示名稱與 email（登入名稱是身分，不能改；站台角色與群組在清單上改）。 */
+function EditUserDialog({ user, onClose, run }: { user: SiteUser; onClose: () => void; run: Run }) {
+  const [fullName, setFullName] = useState(user.full_name ?? "");
+  const [email, setEmail] = useState(user.email ?? "");
+  return (
+    <Modal title={`編輯使用者「${user.name}」`} onClose={onClose}>
+      <label className="admin-field">
+        顯示名稱
+        <input autoFocus value={fullName} onChange={(e) => setFullName(e.target.value)} />
+      </label>
+      <label className="admin-field">
+        email
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+      </label>
+      <p className="hint">訂閱與資料警示的信寄到這個 email；留空表示沒有。</p>
+      <div className="dialog-actions">
+        <button
+          type="button"
+          className="primary"
+          onClick={() =>
+            void run(
+              () => adminApi.updateUser(user, { full_name: fullName.trim(), email: email.trim() }),
+              "已更新使用者",
+            ).then((ok) => ok && onClose())
+          }
+        >
+          儲存
+        </button>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -1379,6 +1534,129 @@ function GroupsTab({ site, run }: { site: Site; run: Run }) {
 }
 
 // ------------------------------------------------------------ 修改紀錄
+
+// ------------------------------------------------------------ 使用統計
+
+const USAGE_PERIODS = [30, 90, 180, 365];
+
+/**
+ * 使用統計（Tableau Server 管理員檢視中的流量）：期間內每份報表與各 view 的檢視次數、人數與最後檢視的時間；
+ * 沒有人看的報表也列出（移轉之後找得出不必再維護的報表）。
+ */
+function UsageTab() {
+  const [days, setDays] = useState(90);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [unused, setUnused] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    setUsage(null);
+    setError(null);
+    adminApi
+      .usage(days)
+      .then(setUsage)
+      .catch((e: Error) => setError(e.message));
+  }, [days]);
+  const idle = usage?.workbooks.filter((w) => w.visits === 0).length ?? 0;
+  const shown = usage?.workbooks.filter((w) => !unused || w.visits === 0) ?? [];
+  return (
+    <section className="admin-section">
+      <div className="admin-actions">
+        <label>
+          期間{" "}
+          <select aria-label="期間" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            {USAGE_PERIODS.map((d) => (
+              <option key={d} value={d}>
+                最近 {d} 天
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <input type="checkbox" checked={unused} onChange={(e) => setUnused(e.target.checked)} /> 只看沒有人看的
+        </label>
+        {usage && (
+          <span className="hint">
+            {usage.workbooks.length} 份報表，其中 {idle} 份在這段期間沒有人看
+          </span>
+        )}
+      </div>
+      {error && <p className="error">{error}</p>}
+      {usage && !usage.recording && (
+        <p className="hint">這台伺服器沒有記使用紀錄（啟動時要有使用紀錄的目錄）：下面的次數都是 0。</p>
+      )}
+      {!usage && !error && <p className="hint">載入中…</p>}
+      {usage && (
+        <table className="admin-table usage-table">
+          <thead>
+            <tr>
+              <th>報表</th>
+              <th>檢視次數</th>
+              <th>人數</th>
+              <th>最後檢視</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((w) => (
+              <UsageRows
+                key={w.workbook}
+                item={w}
+                open={open === w.workbook}
+                toggle={() => setOpen(open === w.workbook ? null : w.workbook)}
+              />
+            ))}
+            {shown.length === 0 && (
+              <tr>
+                <td colSpan={5} className="hint">
+                  {unused ? "這段期間每份報表都有人看。" : "沒有報表。"}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+function UsageRows({ item, open, toggle }: { item: Usage["workbooks"][number]; open: boolean; toggle: () => void }) {
+  return (
+    <>
+      <tr data-usage={item.workbook} className={item.visits === 0 ? "usage-idle" : ""}>
+        <td>
+          <a href={`/w/${encodeURIComponent(item.workbook)}/views`}>{item.name || item.workbook}</a>
+        </td>
+        <td>{item.visits}</td>
+        <td>{item.users}</td>
+        <td>{item.last ? formatTime(item.last) : "—"}</td>
+        <td className="actions">
+          {item.views.length > 0 && (
+            <button type="button" className="link" aria-expanded={open} onClick={toggle}>
+              {open ? "收起" : `各 view（${item.views.length}）`}
+            </button>
+          )}
+        </td>
+      </tr>
+      {open &&
+        item.views.map((v) => (
+          <tr key={`${item.workbook}:${v.kind}:${v.view}`} className="usage-view">
+            <td>
+              {v.view}
+              <span className="hint">
+                {" "}
+                {v.kind === "dashboard" ? "dashboard" : v.kind === "story" ? "Story" : "工作表"}
+              </span>
+            </td>
+            <td>{v.visits}</td>
+            <td>{v.users}</td>
+            <td>{v.last ? formatTime(v.last) : "—"}</td>
+            <td />
+          </tr>
+        ))}
+    </>
+  );
+}
 
 function ChangesTab() {
   const [changes, setChanges] = useState<Change[] | null>(null);

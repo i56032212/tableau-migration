@@ -484,3 +484,70 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
         "report.update",
         "report.delete",
     }
+
+
+def test_effective_permissions_and_user_details(tmp_path: Path, package: Path) -> None:
+    """有效權限（一位使用者對一份報表每一項能力的結果與原因），以及修改使用者的顯示名稱與 email。"""
+    app = make_app(tmp_path)
+    amy, bob, carol = login(app, "amy"), login(app, "bob"), login(app, "carol")
+    published = amy.post(
+        "/api/reports/publish",
+        params={"name": "Superstore", "project": "p-sales"},
+        content=package.read_bytes(),
+        headers={"Content-Type": "application/vnd.tmig.tmigx"},
+    )
+    assert published.status_code == 200, published.text
+    report = published.json()["report"]["id"]
+    rules = [
+        {"grantee": {"kind": "group", "name": "Sales"}, "capabilities": {"Read": "Allow"}},
+        {"grantee": {"kind": "user", "name": "bob"}, "capabilities": {"ExportData": "Deny"}},
+    ]
+    assert amy.patch(f"/api/admin/reports/{report}", json={"rules": rules}).status_code == 200
+
+    def effective(client: TestClient, user: str) -> dict[str, tuple[bool, str]]:
+        response = client.get("/api/admin/effective", params={"report": report, "user": user})
+        assert response.status_code == 200, response.text
+        return {
+            c["capability"]: (c["allowed"], c["reason"]) for c in response.json()["capabilities"]
+        }
+
+    of_bob = effective(amy, "bob")
+    assert of_bob["Read"] == (True, "群組「Sales」的規則：允許")
+    assert of_bob["ExportData"] == (False, "使用者本人的規則：拒絕")
+    assert of_bob["Delete"] == (False, "沒有規則允許")
+    assert set(effective(amy, "amy").values()) == {(True, "站台管理員")}
+    # 每一項能力都有中文的名稱；回應帶著這個人的站台角色與群組
+    detail = amy.get("/api/admin/effective", params={"report": report, "user": "bob"}).json()
+    assert detail["site_role"] == "Viewer" and "Sales" in detail["groups"]
+    assert all(c["label"] for c in detail["capabilities"])
+    # 擁有者：全部允許；換擁有者之後跟著變
+    assert amy.patch(f"/api/admin/reports/{report}", json={"owner": "carol"}).status_code == 200
+    assert set(effective(amy, "carol").values()) == {(True, "擁有者")}
+    # 能設定這份報表權限的人（擁有者）可以看，其他人不行
+    assert effective(carol, "bob")["Read"][0] is True
+    denied = bob.get("/api/admin/effective", params={"report": report, "user": "bob"})
+    assert denied.status_code == 403
+    # 不存在的使用者、報表，沒有指定對象
+    params = {"report": report, "user": "nobody"}
+    assert amy.get("/api/admin/effective", params=params).status_code == 422
+    params = {"report": "nope", "user": "bob"}
+    assert amy.get("/api/admin/effective", params=params).status_code == 404
+    assert amy.get("/api/admin/effective", params={"user": "bob"}).status_code == 422
+    # Tableau 匯入的 workbook：只有站台管理員；不顯示分頁時附每個 view 看不看得到
+    legacy = amy.get("/api/admin/effective", params={"workbook": "w-legacy", "user": "bob"})
+    assert legacy.status_code == 200, legacy.text
+    assert {c["capability"]: c["allowed"] for c in legacy.json()["capabilities"]}["Read"] is True
+    assert legacy.json()["views"] == [{"name": "Overview", "allowed": False}]
+    params = {"workbook": "w-legacy", "user": "bob"}
+    assert carol.get("/api/admin/effective", params=params).status_code == 403
+
+    # 修改使用者的顯示名稱與 email（建立之後也可以改）；email 要像信箱，清空就是沒有
+    changed = amy.patch(
+        "/api/admin/users/bob", json={"full_name": "Bob Chen", "email": "bob@example.com"}
+    )
+    assert changed.status_code == 200, changed.text
+    assert (changed.json()["full_name"], changed.json()["email"]) == ("Bob Chen", "bob@example.com")
+    assert amy.patch("/api/admin/users/bob", json={"email": "not-an-email"}).status_code == 422
+    cleared = amy.patch("/api/admin/users/bob", json={"full_name": "", "email": ""}).json()
+    assert (cleared["full_name"], cleared["email"]) == (None, None)
+    assert carol.patch("/api/admin/users/bob", json={"full_name": "x"}).status_code == 403

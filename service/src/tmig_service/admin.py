@@ -698,6 +698,68 @@ def admin_router(
             result["capabilities"] = WORKBOOK_CAPABILITIES
         return result
 
+    @router.get("/api/admin/effective")
+    def effective(
+        request: Request,
+        user: str,
+        domain: str | None = None,
+        report: str | None = None,
+        workbook: str | None = None,
+    ) -> dict[str, Any]:
+        """有效權限（Tableau 權限對話框的 effective permissions）：站台的一位使用者對一份報表（或 Tableau
+        匯入的 workbook）每一項能力的結果與原因。依已經儲存的規則；能設定這份報表權限的人可以看，
+        workbook 只有站台管理員。"""
+        asker = actor(request)
+        data = site.data()
+        if report is not None:
+            record = store.get(report)
+            if record is None:
+                raise HTTPException(404, f"找不到報表「{report}」")
+            if not may(asker, record, "ChangePermissions"):
+                raise HTTPException(403, "沒有設定這份報表權限的權限")
+            entry = rights.entry(record)
+        elif workbook is not None:
+            admin(request)
+            found = next((w for w in data.workbooks if w.id == workbook), None)
+            if found is None:
+                raise HTTPException(404, "找不到 workbook")
+            entry = found
+        else:
+            raise _bad("要指定 report 或 workbook")
+        plain_domain, plain = _split_login(user)
+        target = data.user(plain, domain or plain_domain)
+        if target is None:
+            raise _bad(f"「{user}」不是站台的使用者")
+        permissions = data.permissions()
+        identity = target.identity()
+        result: dict[str, Any] = {
+            "user": target.name,
+            "full_name": target.full_name,
+            "site_role": target.site_role,
+            "groups": target.groups,
+            "capabilities": [
+                {
+                    "capability": capability,
+                    "label": label,
+                    **permissions.explain(identity, entry, capability).model_dump(
+                        include={"allowed", "reason"}
+                    ),
+                }
+                for capability, label in WORKBOOK_CAPABILITIES.items()
+            ],
+        }
+        if entry.views and not entry.show_tabs:
+            # 不顯示分頁的 workbook：每個 view 另外有檢視的權限（workbook 可以檢視時才看 view 的）
+            whole = permissions.access(identity, entry, "Read")
+            result["views"] = [
+                {
+                    "name": view.name,
+                    "allowed": whole.allowed and (whole.views is None or view.name in whole.views),
+                }
+                for view in entry.views
+            ]
+        return result
+
     @router.patch("/api/admin/reports/{report_id}")
     def update_report(report_id: str, body: ReportPatch, request: Request) -> dict[str, Any]:
         user = actor(request)

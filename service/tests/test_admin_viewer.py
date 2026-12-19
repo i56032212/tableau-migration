@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
+from test_home import BOARD, demo_package
 from test_site_admin import DIRECTORY, PERMISSIONS
 
 from tmig.access.directory import Directory
@@ -143,4 +145,109 @@ def test_admin_page(tmp_path: Path) -> None:
         assert page.locator("text=站台管理").count() == 0
         page.goto(f"{url}/admin")
         page.wait_for_selector("text=站台管理只有站台管理員可以使用")
+        browser.close()
+
+
+def test_admin_user_details_effective_permissions_and_usage(tmp_path: Path) -> None:
+    """管理面：修改使用者的顯示名稱與 email、權限對話框裡的有效權限、使用統計的分頁。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    package = demo_package(tmp_path)
+    settings = AuthSettings(
+        mode="dev",
+        directory=Directory.model_validate(DIRECTORY),
+        permissions=Permissions.model_validate(PERMISSIONS),
+    )
+    store = ReportStore(tmp_path / "store")
+    with (
+        running_server(
+            fixtures, DIST, auth=settings, store=store, usage_dir=tmp_path / "usage"
+        ) as url,
+        sync_playwright() as p,
+    ):
+        browser = p.chromium.launch()
+        context = browser.new_context(
+            viewport={"width": 1400, "height": 1000}, timezone_id="Asia/Taipei", locale="zh-TW"
+        )
+        page = context.new_page()
+        page.goto(f"{url}/")
+        with page.expect_navigation():
+            page.select_option("select[aria-label='切換使用者']", "amy")
+        published = page.request.post(
+            f"{url}/api/reports/publish",
+            params={"name": "Superstore", "project": "p-sales"},
+            data=package.read_bytes(),
+            headers={"Content-Type": "application/vnd.tmig.tmigx"},
+        )
+        assert published.ok, published.text()
+        report = published.json()["report"]["id"]
+        for _ in range(2):
+            assert page.request.post(f"{url}/api/workbooks/{report}/views/{BOARD}/visit").ok
+
+        # 使用者：建立之後也可以改顯示名稱與 email；email 不像信箱時說明原因，對話框不關
+        page.goto(f"{url}/admin/users")
+        row = page.locator("tr[data-user='bob']")
+        row.get_by_role("button", name="編輯").click()
+        dialog = page.get_by_role("dialog", name="編輯使用者「bob」")
+        dialog.get_by_label("顯示名稱").fill("Bob Chen")
+        dialog.get_by_label("email").fill("bob@mail")
+        dialog.get_by_role("button", name="儲存").click()
+        expect(row).to_contain_text("Bob Chen")
+        expect(row).to_contain_text("bob@mail")
+        row.get_by_role("button", name="編輯").click()
+        expect(dialog.get_by_label("顯示名稱")).to_have_value("Bob Chen")
+        dialog.get_by_label("email").fill("not an email")
+        dialog.get_by_role("button", name="儲存").click()
+        expect(page.get_by_role("alert")).to_contain_text("格式不正確")
+        expect(dialog).to_be_visible()
+        dialog.get_by_label("email").fill("")
+        dialog.get_by_role("button", name="儲存").click()
+        expect(dialog).to_have_count(0)
+        expect(row).not_to_contain_text("bob@mail")
+
+        # 有效權限：在報表的權限對話框裡選一位使用者，看每一項能力的結果與原因
+        page.goto(f"{url}/admin/content")
+        page.locator(f"tr[data-report='{report}']").get_by_role("button", name="權限").click()
+        permissions = page.get_by_role("dialog", name="「Superstore」的權限")
+        effective = permissions.get_by_role("group", name="有效權限")
+        effective.get_by_label("查看有效權限的使用者").select_option(label="bob（Bob Chen）")
+        expect(effective).to_contain_text("站台角色")
+        read = effective.locator("tr[data-capability='Read']")
+        expect(read).to_contain_text("允許")
+        expect(read).to_contain_text("群組「Sales」的規則：允許")
+        delete = effective.locator("tr[data-capability='Delete']")
+        expect(delete).to_contain_text("拒絕")
+        expect(delete).to_contain_text("沒有規則允許")
+        effective.get_by_label("查看有效權限的使用者").select_option(label="amy")
+        expect(effective.locator("tr[data-capability='Delete']")).to_contain_text("站台管理員")
+        permissions.get_by_role("button", name="取消").click()
+
+        # 使用統計：每份報表的檢視次數、人數與最後檢視；展開看各 view；只看沒有人看的
+        page.get_by_role("navigation", name="站台管理").get_by_role(
+            "button", name="使用統計"
+        ).click()
+        page.wait_for_url(f"{url}/admin/usage")
+        usage = page.locator(f"tr[data-usage='{report}']")
+        expect(usage.locator("td").nth(0)).to_have_text("Superstore")
+        expect(usage.locator("td").nth(1)).to_have_text("2")
+        expect(usage.locator("td").nth(2)).to_have_text("1")
+        expect(usage.locator("td").nth(3)).to_have_text(
+            re.compile(r"\d{4}/\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}")
+        )
+        expect(page.locator(".admin-actions .hint")).to_have_text(
+            "1 份報表，其中 0 份在這段期間沒有人看"
+        )
+        usage.get_by_role("button", name="各 view（1）").click()
+        views = page.locator("tr.usage-view")
+        expect(views).to_have_count(1)
+        expect(views).to_contain_text("銷售總覽")
+        expect(views).to_contain_text("dashboard")
+        page.get_by_label("只看沒有人看的").check()
+        expect(usage).to_have_count(0)
+        expect(page.locator(".usage-table")).to_contain_text("這段期間每份報表都有人看。")
+        page.get_by_label("期間").select_option(label="最近 30 天")
+        page.get_by_label("只看沒有人看的").uncheck()
+        expect(usage.locator("td").nth(1)).to_have_text("2")
         browser.close()

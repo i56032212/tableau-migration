@@ -228,6 +228,25 @@ class Permissions(BaseModel):
             allowed=bool(views), views=views, reason="" if views else "沒有任何 view 的權限"
         )
 
+    def explain(self, user: Identity, workbook: WorkbookEntry, capability: Capability) -> Access:
+        """有效權限（Tableau 權限對話框的 effective permissions）：這個人對這份 workbook 有沒有這項能力，
+        以及原因——站台角色、擁有者、Project 的負責人，或是哪一條規則。判斷與 access 相同，只是原因寫得細；
+        view 層級的權限不在這裡（見 access）。"""
+        role = user.site_role or ""
+        if role in NO_ACCESS_ROLES:
+            return Access(allowed=False, reason="未授權的使用者（Unlicensed）")
+        if role in ADMIN_ROLES:
+            return Access(allowed=True, reason="站台管理員")
+        if _matches_user(workbook.owner, user):
+            return Access(allowed=True, reason="擁有者")
+        if self._is_leader(user, workbook.project):
+            return Access(allowed=True, reason="Project 的擁有者或 Project Leader")
+        rules = self.workbook_rules(workbook)
+        allowed, reason = explain(rules, user, capability)
+        if rules is not workbook.rules:
+            reason += "（Project 鎖定權限：用 Project 的報表預設權限）"
+        return Access(allowed=allowed, reason=reason)
+
 
 def _matches_user(name: str | None, user: Identity, domain: str | None = None) -> bool:
     if not name or name.casefold() != user.username.casefold():
@@ -237,9 +256,15 @@ def _matches_user(name: str | None, user: Identity, domain: str | None = None) -
 
 def decide(rules: list[Rule], user: Identity, capability: Capability) -> bool:
     """使用者本人的規則優先；其次任一群組拒絕就拒絕、任一群組允許就允許；都沒有時拒絕。"""
+    return explain(rules, user, capability)[0]
+
+
+def explain(rules: list[Rule], user: Identity, capability: Capability) -> tuple[bool, str]:
+    """decide 的結果，以及是哪一條規則決定的（有效權限的說明）。"""
     groups = {g.casefold() for g in user.groups} | {"all users"}
     personal: list[Mode] = []
-    grouped: list[Mode] = []
+    denied: list[str] = []
+    allowed: list[str] = []
     for rule in rules:
         mode = rule.capabilities.get(capability)
         if mode is None:
@@ -249,12 +274,15 @@ def decide(rules: list[Rule], user: Identity, capability: Capability) -> bool:
             if _matches_user(grantee.name, user, grantee.domain):
                 personal.append(mode)
         elif grantee.name.casefold() in groups:
-            grouped.append(mode)
+            (denied if mode == "Deny" else allowed).append(grantee.name)
     if personal:
-        return "Deny" not in personal
-    if "Deny" in grouped:
-        return False
-    return "Allow" in grouped
+        ok = "Deny" not in personal
+        return ok, f"使用者本人的規則：{'允許' if ok else '拒絕'}"
+    if denied:
+        return False, f"群組「{'」「'.join(denied)}」的規則：拒絕"
+    if allowed:
+        return True, f"群組「{'」「'.join(allowed)}」的規則：允許"
+    return False, "沒有規則允許"
 
 
 def load_permissions(path: str | Path) -> Permissions:
@@ -279,5 +307,6 @@ __all__ = [
     "ViewEntry",
     "WorkbookEntry",
     "decide",
+    "explain",
     "load_permissions",
 ]

@@ -655,6 +655,13 @@ fieldset.frequency input[type="time"] { font: inherit; padding: 2px 4px; }
 .wb-meta { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 12px; color: var(--muted); margin: -2px 0 8px; }
 .favorite-item { display: inline-flex; align-items: baseline; gap: 2px; }
 .favorite-item button.link { color: var(--muted); padding: 0 4px; }
+/* 權限對話框裡的有效權限；站台管理的使用統計 */
+.effective { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; background: #fafbfc; }
+.effective select { font: inherit; padding: 2px 6px; max-width: 100%; }
+.effective-table { margin-top: 6px; }
+.effective-table td, .effective-table th { padding: 3px 8px; }
+.usage-table tr.usage-idle td { color: var(--muted); }
+.usage-table tr.usage-view td { background: #fafbfc; padding-left: 24px; font-size: 12px; }
 /* 報表頁 */
 .report-manage h3 { font-size: 13px; margin: 16px 0 6px; }
 .manage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }

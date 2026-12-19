@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { PermissionsDialog, type Rule } from "./Admin";
+import { type Effective, PermissionsDialog, type Rule } from "./Admin";
 import { request } from "./api";
 import { ConfirmDialog, PromptDialog } from "./dialogs";
 import { type ExtractTaskItem, type ScheduleItem, type SchedulerStatus, scheduleApi, when } from "./schedules";
@@ -43,6 +43,14 @@ const manageApi = {
     request<unknown>(`/api/admin/reports/${path(report)}`, { method: "PATCH", ...body(patch) }),
   remove: (report: string) => request<void>(`/api/admin/reports/${path(report)}`, { method: "DELETE" }),
   extracts: (report: string) => request<Extracts>(`/api/reports/${path(report)}/extract-tasks`),
+  effective: (report: string, user: { name: string; domain: string | null }) =>
+    request<Effective>(
+      `/api/admin/effective?${new URLSearchParams({
+        report,
+        user: user.name,
+        ...(user.domain ? { domain: user.domain } : {}),
+      })}`,
+    ),
 };
 
 type Dialog = "rename" | "move" | "owner" | "permissions" | "delete" | "task" | { removeTask: ExtractTaskItem };
@@ -270,6 +278,7 @@ export function ReportManage({
           locked={info.locked ?? false}
           onClose={close}
           onSave={(rules) => run(() => manageApi.update(report, { rules }), "已更新權限")}
+          effective={(user) => manageApi.effective(report, user)}
         />
       )}
       {dialog === "delete" && (

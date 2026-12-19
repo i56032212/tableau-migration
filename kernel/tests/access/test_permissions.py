@@ -15,6 +15,7 @@ from tmig.access.permissions import (
     ViewEntry,
     WorkbookEntry,
     decide,
+    explain,
     load_permissions,
 )
 from tmig.planner.identity import Identity
@@ -155,3 +156,50 @@ def test_load_permissions(tmp_path: Path, permissions: Permissions) -> None:
     with pytest.raises(PermissionsError, match="格式錯誤"):
         load_permissions(path)
     assert Grantee(kind="group", name="Sales") == Grantee(kind="group", name="Sales")
+
+
+def test_explain_names_the_deciding_rule(permissions: Permissions) -> None:
+    """有效權限：結果與 decide／access 相同，原因說明是哪一條規則（或站台角色、擁有者）決定的。"""
+    sales = rule("group", "Sales", Read="Allow")
+    contractors = rule("group", "Contractors", Read="Deny")
+    amy = user("amy", "Sales", "Contractors")
+    assert explain([sales], amy, "Read") == (True, "群組「Sales」的規則：允許")
+    assert explain([sales, contractors], amy, "Read") == (False, "群組「Contractors」的規則：拒絕")
+    assert explain([sales, contractors, rule("user", "amy", Read="Allow")], amy, "Read") == (
+        True,
+        "使用者本人的規則：允許",
+    )
+    assert explain([sales, rule("user", "amy", Read="Deny")], amy, "Read") == (
+        False,
+        "使用者本人的規則：拒絕",
+    )
+    assert explain([sales], amy, "ExportData") == (False, "沒有規則允許")
+    assert explain([rule("group", "all users", Read="Allow")], user("zed"), "Read")[0]
+
+    pipeline = permissions.workbook("Pipeline")
+    board = permissions.workbook("Board")
+    assert pipeline is not None and board is not None
+    # 站台角色、擁有者、Project 的負責人先於規則
+    assert permissions.explain(user("wendy", role="Unlicensed"), pipeline, "Read").allowed is False
+    admin = permissions.explain(user("root", role="SiteAdministratorCreator"), pipeline, "Delete")
+    assert (admin.allowed, admin.reason) == (True, "站台管理員")
+    assert permissions.explain(user("wendy"), pipeline, "Delete").reason == "擁有者"
+    leader = permissions.explain(user("lee", "Sales Leads"), pipeline, "Delete")
+    assert (leader.allowed, leader.reason) == (True, "Project 的擁有者或 Project Leader")
+    # Project 鎖定權限：用的是 Project 的報表預設權限，原因裡寫明
+    locked = permissions.explain(user("sam", "Sales"), pipeline, "Read")
+    assert locked.allowed and locked.reason.startswith("群組「Sales」的規則：允許")
+    assert "Project 鎖定權限" in locked.reason
+    assert not permissions.explain(user("ann"), pipeline, "Read").allowed
+    # 沒有鎖定：報表自己的規則
+    finance = permissions.explain(user("fay", "Finance"), board, "ExportXml")
+    assert (finance.allowed, finance.reason) == (True, "群組「Finance」的規則：允許")
+    # 每一種情況都與 access 的結果相同
+    for who in (user("ann"), user("sam", "Sales"), user("fay", "Finance"), user("wendy")):
+        for workbook in (pipeline, board):
+            for capability in ("Read", "ExportXml", "Delete"):
+                assert (
+                    permissions.explain(who, workbook, capability).allowed
+                    == permissions.access(who, workbook, capability).allowed
+                    or capability == "Read"  # access 另外看 view 層級的權限
+                )
