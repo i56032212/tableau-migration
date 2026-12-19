@@ -263,6 +263,93 @@ def test_custom_views(fixtures: Path, tmp_path: Path) -> None:
     assert bob.get("/api/workbooks/superstore_demo/views/nope/custom-views").status_code == 404
 
 
+def test_shared_view_state(fixtures: Path, tmp_path: Path) -> None:
+    """分享連結帶的檢視狀態：能檢視的人都可以建立與開啟；相同的狀態沿用同一個代號。"""
+    app = make_app(fixtures, tmp_path)
+    bob = login(app, "bob")
+    carol = login(app, "carol")
+    base = f"/api/workbooks/superstore_demo/views/{BOARD}/shares"
+    state = {
+        "sheetFilters": {SHEET: {"f_category": {"mode": "include", "values": ["Furniture"]}}},
+        "parameters": {"p_parameter_1": 2},
+        "actions": {},
+        "selections": {},
+    }
+    created = bob.post(base, json={"state": state})
+    assert created.status_code == 201, created.text
+    share = created.json()["id"]
+    assert share.startswith("sh") and len(share) >= 12
+    # 相同的狀態（鍵的順序不同也算）沿用代號；別人分享相同的狀態也是同一個；不同的狀態是新的
+    reordered = {key: state[key] for key in reversed(list(state))}
+    assert bob.post(base, json={"state": reordered}).json()["id"] == share
+    assert carol.post(base, json={"state": state}).json()["id"] == share
+    other = carol.post(base, json={"state": {**state, "parameters": {"p_parameter_1": 5}}})
+    assert other.json()["id"] != share
+    sheet_share = bob.post(
+        f"/api/workbooks/superstore_demo/views/{SHEET}/shares", json={"state": state}
+    ).json()["id"]
+    assert sheet_share != share
+    # 開啟：能檢視這份報表的人
+    opened = carol.get(f"/api/workbooks/superstore_demo/shares/{share}").json()
+    assert opened["state"] == state and opened["view"] == BOARD and opened["user"] == "bob"
+    assert carol.get("/api/workbooks/superstore_demo/shares/shnope").status_code == 404
+    assert carol.get(f"/api/workbooks/nope/shares/{share}").status_code == 404
+    assert bob.post("/api/workbooks/superstore_demo/views/nope/shares", json={}).status_code == 404
+    # 沒有登入：不能建立也不能開啟
+    anonymous = TestClient(app)
+    assert anonymous.post(base, json={"state": state}).status_code in (401, 403)
+    assert anonymous.get(f"/api/workbooks/superstore_demo/shares/{share}").status_code in (401, 403)
+    # 狀態太大
+    big = {"sheetFilters": {SHEET: {"f_category": {"values": ["x" * 300_000]}}}}
+    assert bob.post(base, json={"state": big}).status_code == 422
+    # 重新啟動之後還在（存在報表庫的 viewer/shares.json）
+    again = login(make_app(fixtures, tmp_path), "carol")
+    assert again.get(f"/api/workbooks/superstore_demo/shares/{share}").json()["state"] == state
+
+
+def test_shared_view_state_needs_permission(fixtures: Path, tmp_path: Path) -> None:
+    """沒有這份報表的權限時，分享的狀態與不存在相同；網址參數的端點也一樣。"""
+    # 只有 Analysts（carol）能檢視：bob 沒有這份報表的權限
+    permissions = {
+        "workbooks": [
+            {
+                **PERMISSIONS["workbooks"][0],
+                "rules": [
+                    {
+                        "grantee": {"kind": "group", "name": "Analysts"},
+                        "capabilities": {"Read": "Allow"},
+                    }
+                ],
+            }
+        ]
+    }
+    restricted = create_app(
+        fixtures,
+        tmp_path / "no-web",
+        auth=AuthSettings(
+            mode="dev",
+            directory=Directory.model_validate(DIRECTORY),
+            permissions=Permissions.model_validate(permissions),
+        ),
+        store=ReportStore(tmp_path / "store"),
+    )
+    carol = login(restricted, "carol")
+    share = carol.post(
+        f"/api/workbooks/superstore_demo/views/{BOARD}/shares", json={"state": {}}
+    ).json()["id"]
+    assert carol.get(f"/api/workbooks/superstore_demo/shares/{share}").status_code == 200
+    assert carol.get("/api/workbooks/superstore_demo/url-state?Region=West").status_code == 200
+    bob = login(restricted, "bob")
+    assert bob.get(f"/api/workbooks/superstore_demo/shares/{share}").status_code in (403, 404)
+    assert bob.get("/api/workbooks/superstore_demo/url-state?Region=West").status_code in (
+        403,
+        404,
+    )
+    assert bob.post(
+        f"/api/workbooks/superstore_demo/views/{BOARD}/shares", json={"state": {}}
+    ).status_code in (403, 404)
+
+
 def test_favorites_comments_and_recents(fixtures: Path, tmp_path: Path) -> None:
     usage = tmp_path / "usage"
     app = make_app(fixtures, tmp_path, usage)

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AdminPage } from "./Admin";
 import { AlertButton } from "./Alerts";
 import { api, errorText } from "./api";
@@ -11,6 +11,7 @@ import {
   CustomViewsButton,
   DataDialog,
   FavoriteButton,
+  ShareButton,
   viewSheets,
 } from "./ViewerTools";
 import { type FavoriteItem, type RecentItem, type ViewerAccess, viewerApi } from "./viewerApi";
@@ -44,7 +45,19 @@ import {
   VersionsButton,
 } from "./Server";
 import { SessionGate, UserBar } from "./Session";
-import { fieldKey, keepMarks, pendingTitle, setDrill, stateFor, tooltipStateFor, type ViewState } from "./state";
+import {
+  fieldKey,
+  filterQuery,
+  keepMarks,
+  pendingTitle,
+  restoredState,
+  setDrill,
+  SHARE_PARAM,
+  stateFor,
+  tooltipStateFor,
+  type ViewState,
+  withUrlState,
+} from "./state";
 import { DatasourceView } from "./DatasourceView";
 import { ConnectServerDialog } from "./editor/ConnectServer";
 import { ChooseTableDialog, DatasourceEditor } from "./editor/DatasourceEditor";
@@ -61,6 +74,7 @@ import { WorksheetView } from "./WorksheetView";
 
 // 路由：/、/w/<報表>、/w/<報表>/d/<dashboard>、/w/<報表>/s/<工作表>、/w/<報表>/story/<Story>、
 // /w/<報表>/ds/<資料源>、/w/<報表>/edit/<工作表>（桌面版的編輯器）、/admin/<分頁>（站台管理）、/subscriptions（我的訂閱）、/datasources（資料源）；?case=<篩選組合>
+// 檢視的網址參數（與 Tableau 相同）：?欄位=值（多個值以逗號分隔）篩選、?參數=值 設定參數；:share=<代號> 是分享連結帶的檢視狀態
 type Route =
   | { page: "home" }
   | { page: "admin"; tab?: string }
@@ -163,7 +177,7 @@ export function App() {
           ) : route.page === "datasources" ? (
             <DatasourcesPage go={navigate} />
           ) : (
-            <WorkbookPage route={route} caseName={caseName} me={me} />
+            <WorkbookPage route={route} caseName={caseName} search={location.search} me={me} />
           )}
         </>
       )}
@@ -421,10 +435,13 @@ function DocumentActions({ workbook, onClosed }: { workbook: string; onClosed?: 
 function WorkbookPage({
   route,
   caseName,
+  search,
   me,
 }: {
   route: Exclude<Route, { page: "home" } | { page: "admin" } | { page: "subscriptions" } | { page: "datasources" }>;
   caseName: string | null;
+  /** 網址的查詢字串：?欄位=值 的篩選與 :share（分享連結帶的檢視狀態） */
+  search: string;
   me: Me;
 }) {
   const workbook = route.workbook;
@@ -435,6 +452,12 @@ function WorkbookPage({
   const [datasourceError, setDatasourceError] = useState<string | null>(null);
   // 篩選組合套用完成前不查詢，避免先以預設狀態查一次
   const [view, setView] = useState<ViewState | null>(null);
+  // 原始的檢視（「還原」回到它）：篩選組合，加上網址參數的篩選（Tableau 的 ?欄位=值）
+  const [original, setOriginal] = useState<ViewState | null>(null);
+  // 網址參數或分享的狀態沒有套用時的說明（認不得的欄位、找不到的分享）
+  const [urlNote, setUrlNote] = useState<string | null>(null);
+  const urlQuery = useMemo(() => filterQuery(search), [search]);
+  const shareId = useMemo(() => new URLSearchParams(search).get(SHARE_PARAM), [search]);
   const [error, setError] = useState<string | null>(null);
   // 編輯器改變報表後遞增，重新載入報表的定義
   const [version, setVersion] = useState(0);
@@ -569,17 +592,54 @@ function WorkbookPage({
       });
   }, [workbook, version]);
 
+  // 起始的檢視狀態：篩選組合 → 疊上網址參數的篩選與參數（Tableau 的 ?Region=West；移轉之前的連結照樣篩選）
+  // → 分享連結帶的狀態（:share）取代它。網址參數與分享的狀態要問查詢服務，問到之前不換掉畫面上的狀態
   useEffect(() => {
-    if (ir)
-      setView(
-        caseState(
-          ir,
-          cases.find((c) => c.name === caseName),
-        ),
-      );
-    setHistory({ past: [], future: [] });
-    setCustomName(null);
-  }, [ir, cases, caseName]);
+    if (!ir) return;
+    let stale = false;
+    const base = caseState(
+      ir,
+      cases.find((c) => c.name === caseName),
+    );
+    const start = (first: ViewState, origin: ViewState, note: string | null) => {
+      if (stale) return;
+      setOriginal(origin);
+      setView(first);
+      setUrlNote(note);
+      setHistory({ past: [], future: [] });
+      setCustomName(null);
+    };
+    if (!urlQuery && !shareId) {
+      start(base, base, null);
+      return;
+    }
+    void (async () => {
+      let origin = base;
+      let shared: ViewState | null = null;
+      const notes: string[] = [];
+      if (urlQuery) {
+        try {
+          const url = await api.urlState(workbook, urlQuery);
+          origin = withUrlState(ir, base, url.state);
+          if (url.ignored.length > 0)
+            notes.push(`網址參數沒有套用：${url.ignored.map((i) => `「${i.name}」${i.reason}`).join("、")}`);
+        } catch (e) {
+          notes.push(`網址參數無法套用：${errorText(e)}`);
+        }
+      }
+      if (shareId) {
+        try {
+          shared = restoredState(ir, (await viewerApi.shared(workbook, shareId)).state);
+        } catch {
+          notes.push("找不到分享連結帶的檢視狀態，顯示的是原始的檢視");
+        }
+      }
+      start(shared ?? origin, origin, notes.length > 0 ? notes.join("；") : null);
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [ir, cases, caseName, workbook, urlQuery, shareId]);
 
   useEffect(() => {
     if (me.mode === "desktop") {
@@ -635,13 +695,15 @@ function WorkbookPage({
     setHistory({ past: [...history.past, view], future: history.future.slice(1) });
     setView(next);
   };
-  const revert = () => {
-    changeView(
-      caseState(
-        ir,
-        cases.find((c) => c.name === caseName),
-      ),
+  // 原始的檢視：篩選組合加上網址參數（original；還沒算好之前不會畫到這裡）
+  const originalView =
+    original ??
+    caseState(
+      ir,
+      cases.find((c) => c.name === caseName),
     );
+  const revert = () => {
+    changeView(originalView);
     setCustomName(null);
   };
 
@@ -954,20 +1016,25 @@ function WorkbookPage({
             workbook={workbook}
             view={viewId}
             state={view}
+            // 網址指定了篩選或分享的狀態時，開啟的就是它：不換成我的預設檢視
+            applyDefault={!urlQuery && !shareId}
             onApply={(state, name) => {
-              changeView(
-                state ??
-                  caseState(
-                    ir,
-                    cases.find((c) => c.name === caseName),
-                  ),
-              );
+              changeView(state ? restoredState(ir, state as unknown as Record<string, unknown>) : originalView);
               setCustomName(name);
             }}
             onSaved={setCustomName}
           />
         )}
         {customName && <span className="custom-view-name">自訂檢視：{customName}</span>}
+        {me.mode !== "desktop" && viewId && known && (
+          <ShareButton
+            workbook={workbook}
+            view={viewId}
+            state={view}
+            original={originalView}
+            canStore={access?.store === true}
+          />
+        )}
         {access?.store && access.view_comments && viewId && known && (
           <CommentsButton key={`c:${workbook}:${viewId}`} workbook={workbook} view={viewId} />
         )}
@@ -1005,6 +1072,11 @@ function WorkbookPage({
           <SubscribeButton workbook={workbook} view={dashboard?.name ?? worksheet?.name ?? null} />
         )}
         {notice && <span className="success">{notice}</span>}
+        {urlNote && (
+          <span className="url-note" role="status" title={urlNote}>
+            {urlNote}
+          </span>
+        )}
         <UserBar me={me} />
       </header>
       )}

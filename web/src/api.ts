@@ -19,6 +19,7 @@ import type {
   ServerProject,
   ServerReport,
   ServerStatus,
+  UrlState,
   WorkbookSummary,
 } from "./types";
 
@@ -88,6 +89,8 @@ export const api = {
   workbooks: () => request<WorkbookSummary[]>("/api/workbooks"),
   ir: (id: string) => request<IR>(`${wb(id)}/ir`),
   cases: (id: string) => request<CaseInfo[]>(`${wb(id)}/cases`),
+  /** 檢視的網址參數（Tableau 的 ?欄位=值）→ 篩選與參數狀態；query 是查詢字串（不含 ?，見 state.ts 的 filterQuery） */
+  urlState: (id: string, query: string) => request<UrlState>(`${wb(id)}/url-state?${query}`),
   /** options.query：查詢的代號（可以以 stopQuery 停止伺服器上的查詢）；options.signal：中止這個請求 */
   render: (id: string, worksheet: string, state: QueryState, options?: { query?: string; signal?: AbortSignal }) =>
     request<RenderResponse>(`${wb(id)}/worksheets/${encodeURIComponent(worksheet)}/render`, {

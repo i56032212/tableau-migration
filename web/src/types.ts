@@ -572,6 +572,13 @@ export interface CaseInfo {
   state: QueryState;
 }
 
+/** 檢視的網址參數（Tableau 的 ?欄位=值）轉成的狀態，與沒有套用的參數（名稱與原因）。 */
+export interface UrlState {
+  state: QueryState;
+  applied: string[];
+  ignored: { name: string; reason: string }[];
+}
+
 export interface RenderResponse {
   worksheet: string;
   name?: string;

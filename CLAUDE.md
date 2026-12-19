@@ -134,6 +134,10 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   `offline-v0.1.0-20261207`（預先發行版）；**這幾份安裝檔還沒實際安裝過**，NTFS 壓縮在 Windows 10、機械硬碟
   與冷啟動的表現還沒驗證。試過沒用的（BCJ 濾鏡）、沒有動的（WebView2 的檔案、botocore 的服務定義）與各部分的大小在
   `desktop/README.md`「安裝檔的容量」；要再小得少帶東西（用不到的驅動等），由使用者決定（`docs/backlog.md`「四、待決定」）
+- 2026-12-19 開始依 `docs/server-coverage.md`「十四、對移轉影響最大的差異」修伺服器端與 Tableau Server 的差異。第一批：
+  檢視的網址參數篩選（`?Region=West`，`tmig.verify.cases.url_state`）與工具列的「分享」（連結帶著目前的檢視狀態，
+  `:share`）。規則依對 Tableau 的了解實作，沒有與 Tableau 並排比對；**Tableau 舊連結的路徑（`/views/…`）還沒有轉址**。
+  每修一批要同步更新 `docs/server-coverage.md` 的那幾列與開頭的統計
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知
   使用者後，使用者決定照樣把離線安裝檔發布到公開的 Release；repo 的公開與否由使用者決定，不要自己改，也不要在
   回報中說它是 private

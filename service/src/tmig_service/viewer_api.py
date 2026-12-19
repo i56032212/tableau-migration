@@ -5,6 +5,8 @@
 - ``POST /api/workbooks/{wb}/views/{view}/custom-views``：儲存自訂檢視（公開要「分享自訂檢視」的權限）
 - ``PATCH|DELETE /api/custom-views/{id}``：擁有者與站台管理員
 - ``PUT  /api/workbooks/{wb}/views/{view}/default-view``：我的預設檢視（開啟 view 時套用）
+- ``POST /api/workbooks/{wb}/views/{view}/shares``：記下分享連結帶的檢視狀態，回傳代號（連結的 ``:share``）
+- ``GET  /api/workbooks/{wb}/shares/{id}``：分享的檢視狀態（能檢視建立連結的那個 view 的人）
 - ``GET|POST /api/workbooks/{wb}/views/{view}/comments``：留言（「檢視留言」「新增留言」的權限）
 - ``DELETE /api/comments/{id}``：留言的人、報表的擁有者與站台管理員
 """
@@ -46,6 +48,12 @@ class CustomViewPatch(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
     public: bool | None = None
+
+
+class ShareBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state: dict[str, Any] = Field(default_factory=dict)
 
 
 class DefaultBody(BaseModel):
@@ -193,6 +201,39 @@ def viewer_router(
                 raise HTTPException(404, "找不到自訂檢視")
         store.set_default(user.username, wb, view, body.custom_view)
         return {"default": body.custom_view}
+
+    # ------------------------------------------------------------ 分享
+
+    @router.post("/api/workbooks/{wb}/views/{view}/shares", status_code=201)
+    def share_view(wb: str, view: str, body: ShareBody, request: Request) -> dict[str, Any]:
+        """分享目前的檢視：記下檢視器的狀態（篩選、參數、選取…），連結帶著回傳的代號。能檢視這個 view 的人
+        都可以分享；開啟連結的人仍以自己的身分查詢（權限與列層級權限照套），看到的是自己看得到的資料。"""
+        user, _, _, _ = check(request, wb, view)
+        try:
+            saved = store.share(user.username, wb, view, body.state)
+        except ViewerError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"id": saved.id}
+
+    @router.get("/api/workbooks/{wb}/shares/{share_id}")
+    def shared_view(wb: str, share_id: str, request: Request) -> dict[str, Any]:
+        """分享的檢視狀態：檢視器的狀態是整份報表的（每張工作表的篩選、參數…），所以開啟連結之後換到
+        同一份報表的其他 view 時狀態還在。要能檢視建立連結的那個 view；不能時與不存在相同（404）。"""
+        _, ir, grant, _ = check(request, wb)
+        item = store.shared(share_id)
+        if item is None or item.report != wb:
+            raise HTTPException(404, "找不到分享的檢視狀態")
+        try:
+            view_of(ir, grant, item.view)
+        except HTTPException:
+            raise HTTPException(404, "找不到分享的檢視狀態") from None
+        return {
+            "id": item.id,
+            "view": item.view,
+            "state": item.state,
+            "user": item.user,
+            "created_at": item.created_at,
+        }
 
     # ------------------------------------------------------------ 留言
 

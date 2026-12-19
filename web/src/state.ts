@@ -40,6 +40,42 @@ export interface ViewState {
   story?: { story: string; point: string; sheets: string[] };
 }
 
+/** 檢視器自己的網址選項（篩選組合、裝置版面）：不是欄位的篩選；與 tmig.verify.cases.URL_OPTIONS 相同。 */
+const URL_OPTIONS = new Set(["case", "device"]);
+
+/** 分享連結帶的檢視狀態的代號（網址的 :share；Tableau 與檢視器的選項都以冒號開頭，不會與欄位同名）。 */
+export const SHARE_PARAM = ":share";
+
+/**
+ * 網址的查詢字串中當作篩選的部分（Tableau 的 ?Region=West&YEAR(Order Date)=2024）：去掉以冒號開頭的選項
+ * 與檢視器自己的選項之後的查詢字串（不含 ?）；沒有時為空字串。
+ */
+export function filterQuery(search: string): string {
+  const kept = new URLSearchParams();
+  for (const [name, value] of new URLSearchParams(search)) {
+    if (!name.startsWith(":") && !URL_OPTIONS.has(name)) kept.append(name, value);
+  }
+  return kept.toString();
+}
+
+/** 網址參數的狀態疊在起始的狀態上：與篩選組合相同，套用到每一張工作表（各工作表只取自己資料源的欄位）。 */
+export function withUrlState(ir: IR, base: ViewState, url: QueryState): ViewState {
+  const sheetFilters = { ...base.sheetFilters };
+  for (const sheet of ir.worksheets) sheetFilters[sheet.id] = { ...(sheetFilters[sheet.id] ?? {}), ...url.filters };
+  return { ...base, sheetFilters, parameters: { ...base.parameters, ...url.parameters } };
+}
+
+/**
+ * 存下來的狀態（分享連結、自訂檢視）→ 檢視器的狀態：缺的部分補上空的。報表改版之後已經不在的參數拿掉——
+ * 查詢服務不接受不存在的參數（每張工作表都查詢失敗）；已經不在的欄位的篩選查詢服務自己會略過。
+ */
+export function restoredState(ir: IR, saved: Record<string, unknown>): ViewState {
+  const state = { sheetFilters: {}, parameters: {}, actions: {}, selections: {}, ...saved } as ViewState;
+  const known = new Set(ir.parameters.map((p) => p.id));
+  const parameters = Object.fromEntries(Object.entries(state.parameters ?? {}).filter(([id]) => known.has(id)));
+  return { ...state, parameters };
+}
+
 /** 篩選狀態的欄位鍵，與查詢服務相同：f_region、year(f_order_date)、trunc_month(f_order_date)。 */
 export function fieldKey(use: FieldUse): string {
   let key = use.field;

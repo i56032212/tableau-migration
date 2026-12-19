@@ -4,7 +4,8 @@
     ├── favorites.json      每個人的我的最愛：報表或其中一個 view
     ├── custom-views.json   自訂檢視：名稱、報表、view、擁有者、公開與否、檢視器的狀態（篩選、參數、選取…）；
     │                       各人在每個 view 的預設檢視
-    └── comments.json       每個 view 的留言
+    ├── comments.json       每個 view 的留言
+    └── shares.json         分享連結帶的檢視狀態：報表、view、建立的人與檢視器的狀態
 
 修改以檔案鎖排隊（多個查詢服務的行程可以同時修改）；報表刪除後它的資料保留，不影響其他報表。
 """
@@ -79,6 +80,25 @@ class Comment(BaseModel):
     user: str
     text: str = Field(min_length=1, max_length=COMMENT_LIMIT)
     created_at: str
+
+
+class SharedState(BaseModel):
+    """分享連結帶的檢視狀態（Tableau 的「分享」：修改過的檢視的連結帶著目前的狀態）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    report: str
+    view: str = Field(description="view 的 id（dashboard、工作表或 Story）")
+    user: str = Field(description="建立連結的人")
+    state: dict[str, Any] = Field(default_factory=dict, description="檢視器的狀態（ViewState）")
+    created_at: str
+
+
+class Shares(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[SharedState] = Field(default_factory=list)
 
 
 class Favorites(BaseModel):
@@ -266,6 +286,40 @@ class ViewerStore:
 
         self._change("custom-views.json", CustomViews, apply)
 
+    # ------------------------------------------------------------ 分享的檢視狀態
+
+    def share(self, user: str, report: str, view: str, state: dict[str, Any]) -> SharedState:
+        """記下分享連結帶的狀態並回傳它的代號。同一個 view 相同的狀態沿用已有的代號（一再按「分享」
+        不會一直增加）；連結不會過期，記下的狀態不刪除。"""
+        if len(json.dumps(state, ensure_ascii=False).encode("utf-8")) > STATE_LIMIT:
+            raise ViewerError("檢視的狀態太大，無法分享")
+        text = json.dumps(state, sort_keys=True, ensure_ascii=False)
+
+        def apply(data: Shares) -> SharedState:
+            for item in data.items:
+                if (
+                    item.report == report
+                    and item.view == view
+                    and json.dumps(item.state, sort_keys=True, ensure_ascii=False) == text
+                ):
+                    return item
+            created = SharedState(
+                id=f"sh{secrets.token_urlsafe(9)}",
+                report=report,
+                view=view,
+                user=user,
+                state=state,
+                created_at=now_text(),
+            )
+            data.items.append(created)
+            return created
+
+        result: SharedState = self._change("shares.json", Shares, apply)
+        return result
+
+    def shared(self, share_id: str) -> SharedState | None:
+        return next((s for s in self._read("shares.json", Shares).items if s.id == share_id), None)
+
     # ------------------------------------------------------------ 留言
 
     def comments(self, report: str, view: str) -> list[Comment]:
@@ -318,6 +372,7 @@ __all__ = [
     "Comment",
     "CustomView",
     "Favorite",
+    "SharedState",
     "ViewerError",
     "ViewerStore",
 ]

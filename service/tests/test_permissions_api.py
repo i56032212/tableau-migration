@@ -141,6 +141,41 @@ def test_view_permissions(fixtures: Path) -> None:
     assert alice.post(f"{WB}/worksheets/ws_sales_by_region/render").status_code == 200
 
 
+def test_shared_state_follows_view_permissions(fixtures: Path, tmp_path: Path) -> None:
+    """分享連結帶的狀態：要能檢視建立連結的那個 view 才開得到（不以分頁顯示的報表，各 view 有自己的權限）。"""
+    from tmig_service.store import ReportStore
+
+    settings = AuthSettings(
+        mode="dev", directory=DIRECTORY, permissions=permissions(show_tabs=False)
+    )
+    c = TestClient(
+        create_app(
+            fixtures, ROOT / "no-web-dist", auth=settings, store=ReportStore(tmp_path / "store")
+        )
+    )
+    alice = login(c, "alice")
+    [summary] = alice.get("/api/workbooks").json()
+    board = summary["dashboards"][0]["id"]
+    state = {"sheetFilters": {}, "parameters": {}, "actions": {}, "selections": {}}
+    created = alice.post(f"{WB}/views/{board}/shares", json={"state": state})
+    assert created.status_code == 201, created.text
+    on_board = created.json()["id"]
+    assert alice.get(f"{WB}/shares/{on_board}").json()["view"] == board
+
+    # bob 只能看 Monthly Profit：dashboard 上建立的連結開不到，也不能在 dashboard 上建立
+    bob = login(c, "bob")
+    assert bob.get(f"{WB}/shares/{on_board}").status_code == 404
+    assert bob.post(f"{WB}/views/{board}/shares", json={"state": state}).status_code == 404
+    mine = bob.post(f"{WB}/views/ws_monthly_profit/shares", json={"state": state})
+    assert mine.status_code == 201, mine.text
+    # alice 看得到 dashboard，其中的工作表也看得到
+    alice = login(c, "alice")
+    assert alice.get(f"{WB}/shares/{mine.json()['id']}").status_code == 200
+    # 沒有這份報表的權限
+    carol = login(c, "carol")
+    assert carol.get(f"{WB}/shares/{on_board}").status_code == 404
+
+
 def test_permissions_config(tmp_path: Path) -> None:
     (tmp_path / "directory.json").write_text(DIRECTORY.model_dump_json(), encoding="utf-8")
     (tmp_path / "permissions.json").write_text(

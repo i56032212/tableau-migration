@@ -10,6 +10,8 @@ API：
 - ``POST /api/queries/{id}/cancel``：停止 render 的查詢（render 以 ``X-Tmig-Query`` 標出代號，見 tmig_service.query_stop）
 - ``POST /api/workbooks/{wb}/fields/{field}/domain``：篩選器的可選值，或最小值與最大值
 - ``GET  /api/workbooks/{wb}/cases``：cases.yaml 的篩選組合（已轉成篩選狀態），供檢視器切換
+- ``GET  /api/workbooks/{wb}/url-state?欄位=值``：檢視的網址參數（Tableau 的 ``?Region=West``）轉成篩選與參數狀態；
+  認不得的參數略過並附原因（見 tmig.verify.cases.url_state）
 - ``GET  /api/workbooks/{wb}/files/{path}``：報表的圖片（圖片區塊與圖片按鈕；.twbx 內或報表套件的 files/）
 - ``GET  /api/me``：目前的登入者與身分驗證模式；``/auth/*``：登入、登出與開發模式的切換使用者
 - ``POST /api/workbooks/{wb}/views/{view}/visit``：檢視器開啟一個 dashboard、工作表或 Story（使用紀錄，R1）
@@ -100,7 +102,7 @@ from tmig.sqlgen.query import (
     worksheet_sql,
 )
 from tmig.story import StoryStateError, apply_story
-from tmig.verify.cases import CasesError, case_state, load_cases
+from tmig.verify.cases import CasesError, case_state, load_cases, url_state
 from tmig.verify.run import ensure_data, load_fixture_ir
 from tmig_service.access import Authorizer, Grant, PermissionsSource, Rights, viewer_ir
 from tmig_service.auth import Authenticator, AuthSettings, auth_router, load_auth
@@ -867,6 +869,22 @@ def create_app(
             ]
         except CasesError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/workbooks/{wb}/url-state")
+    def workbook_url_state(wb: str, user: User, request: Request) -> dict[str, Any]:
+        """檢視的網址參數（Tableau 的 ``?Region=West&YEAR(Order Date)=2024``）→ 篩選與參數狀態：檢視器
+        開啟帶參數的網址時以它當作起始的狀態，既有的 Tableau 連結移轉後照樣篩選。認不得的參數（不是這份
+        報表的欄位或參數、值的型別不對）略過，列在 ignored；以冒號開頭的選項與檢視器自己的選項不算。
+
+        狀態與篩選控制項送出的相同，查詢時照樣檢查：列層級權限的欄位不接受（tmig.planner.state.apply_state）。
+        """
+        loaded, _ = granted(wb, user)
+        result = url_state(loaded.ir, request.query_params.multi_items())
+        return {
+            "state": result.state.model_dump(mode="json"),
+            "applied": result.applied,
+            "ignored": [{"name": name, "reason": reason} for name, reason in result.ignored],
+        }
 
     def as_of(directory: Path) -> str | None:
         """相對日期篩選的預設基準日：cases.yaml 的 today 或抓取預期結果的日期（與計算比對相同）。"""

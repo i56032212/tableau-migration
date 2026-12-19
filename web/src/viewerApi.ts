@@ -91,6 +91,13 @@ export const viewerApi = {
       `${viewPath(workbook, view)}/default-view`,
       json("PUT", { custom_view: customView }),
     ),
+  /** 分享目前的檢視：記下檢視器的狀態，回傳連結帶的代號（:share） */
+  share: (workbook: string, view: string, state: unknown) =>
+    request<{ id: string }>(`${viewPath(workbook, view)}/shares`, json("POST", { state })),
+  shared: (workbook: string, id: string) =>
+    request<{ id: string; view: string; state: Record<string, unknown>; user: string; created_at: string }>(
+      `${wb(workbook)}/shares/${encodeURIComponent(id)}`,
+    ),
   comments: (workbook: string, view: string) =>
     request<{ can_add: boolean; comments: CommentItem[] }>(`${viewPath(workbook, view)}/comments`),
   addComment: (workbook: string, view: string, text: string) =>

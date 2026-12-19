@@ -3,7 +3,7 @@ import { errorText } from "./api";
 import { ConfirmDialog } from "./dialogs";
 import { saveFile } from "./exporter";
 import { formatTime, Modal } from "./Server";
-import { stateFor, type ViewState } from "./state";
+import { SHARE_PARAM, stateFor, type ViewState } from "./state";
 import type { IR, Zone } from "./types";
 import {
   type CommentItem,
@@ -254,6 +254,7 @@ export function CustomViewsButton({
   state,
   onApply,
   onSaved,
+  applyDefault = true,
 }: {
   workbook: string;
   view: string;
@@ -261,6 +262,8 @@ export function CustomViewsButton({
   onApply: (state: ViewState | null, name: string | null) => void;
   /** 目前的檢視剛存成自訂檢視：畫面沒有變，但現在看的就是這個自訂檢視（工具列顯示它的名稱） */
   onSaved?: (name: string) => void;
+  /** 開啟 view 時套用我的預設檢視；網址指定了篩選或分享的狀態時不套用 */
+  applyDefault?: boolean;
 }) {
   const [data, setData] = useState<{ views: CustomViewItem[]; default: string | null; can_share: boolean } | null>(
     null,
@@ -281,9 +284,10 @@ export function CustomViewsButton({
   useEffect(() => {
     if (!data || applied.current) return;
     applied.current = true;
+    if (!applyDefault) return;
     const chosen = data.views.find((v) => v.id === data.default);
     if (chosen) onApply(chosen.state as unknown as ViewState, chosen.name);
-  }, [data, onApply]);
+  }, [data, onApply, applyDefault]);
   if (!data) return null;
   const run = async (work: () => Promise<unknown>) => {
     try {
@@ -462,6 +466,145 @@ function SaveViewDialog({
         </button>
         <button type="button" onClick={onClose}>
           取消
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------ 分享
+
+/**
+ * 分享（Tableau 的「分享」＞複製連結）：這個檢視的連結。檢視改過（篩選、參數、選取…）時，查詢服務記下
+ * 目前的狀態，連結帶著它的代號（:share），開啟的人看到相同的檢視——以他自己的權限查詢。沒有改過時就是
+ * 這一頁的網址；伺服器沒有報表庫或沒有登入時記不了狀態，連結只帶網址上已有的篩選。
+ */
+export function ShareButton({
+  workbook,
+  view,
+  state,
+  original,
+  canStore,
+}: {
+  workbook: string;
+  view: string;
+  state: ViewState;
+  /** 原始的檢視（篩選組合加上網址參數）：目前的檢視與它相同時不必記下狀態 */
+  original: ViewState;
+  canStore: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" title="複製這個檢視的連結：帶著目前的篩選、參數與選取" onClick={() => setOpen(true)}>
+        分享
+      </button>
+      {open && (
+        <ShareDialog
+          workbook={workbook}
+          view={view}
+          state={state}
+          original={original}
+          canStore={canStore}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+function ShareDialog({
+  workbook,
+  view,
+  state,
+  original,
+  canStore,
+  onClose,
+}: {
+  workbook: string;
+  view: string;
+  state: ViewState;
+  original: ViewState;
+  canStore: boolean;
+  onClose: () => void;
+}) {
+  const [link, setLink] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  // 對話框開著的時候檢視不會變：連結只在開啟時算一次
+  const opened = useRef({ state, original });
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    params.delete(SHARE_PARAM);
+    const query = params.toString();
+    const page = `${window.location.origin}${window.location.pathname}`;
+    const plain = `${page}${query ? `?${query}` : ""}`;
+    if (JSON.stringify(opened.current.state) === JSON.stringify(opened.current.original)) {
+      setLink(plain);
+      setNote("這個檢視沒有改過，連結開啟的就是它。");
+      return;
+    }
+    if (!canStore) {
+      setLink(plain);
+      setNote("這台伺服器記不了檢視的狀態（沒有報表庫，或沒有登入）：連結開啟的是原始的檢視，不帶你改過的篩選、參數與選取。");
+      return;
+    }
+    let stale = false;
+    viewerApi
+      .share(workbook, view, opened.current.state)
+      .then(({ id }) => {
+        if (stale) return;
+        setLink(`${page}?${query ? `${query}&` : ""}${SHARE_PARAM}=${encodeURIComponent(id)}`);
+        setNote("連結帶著目前的篩選、參數與選取。開啟的人要能檢視這份報表，看到的是他自己有權限看的資料。");
+      })
+      .catch((e: unknown) => {
+        if (!stale) setError(`無法建立連結：${errorText(e)}`);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [workbook, view, canStore]);
+  const copy = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      // 不是 https（或瀏覽器不給）時沒有剪貼簿的 API：選取方塊裡的文字，以舊的指令複製
+      field.current?.select();
+      document.execCommand("copy");
+    }
+    setCopied(true);
+  };
+  return (
+    <Modal title="分享" onClose={onClose}>
+      <div className="publish-form">
+        <label>
+          連結
+          <input
+            ref={field}
+            aria-label="連結"
+            readOnly
+            value={link ?? ""}
+            placeholder={error ? "" : "建立連結中…"}
+            onFocus={(e) => e.target.select()}
+          />
+        </label>
+        {note && <p className="hint">{note}</p>}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        {copied && <p className="success">已複製連結</p>}
+      </div>
+      <div className="dialog-actions">
+        <button type="button" className="primary" disabled={!link} onClick={() => void copy()}>
+          複製連結
+        </button>
+        <button type="button" onClick={onClose}>
+          關閉
         </button>
       </div>
     </Modal>

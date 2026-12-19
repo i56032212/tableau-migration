@@ -218,6 +218,45 @@ def test_relative_date_defaults_to_cases_today(client: TestClient) -> None:
     assert case["state"]["today"] == "2024-12-31"
 
 
+def test_url_state(client: TestClient) -> None:
+    """檢視的網址參數（Tableau 的 ?Region=West）→ 篩選與參數狀態，可以直接送去查詢。"""
+    query = "Region=West,East&YEAR(Order%20Date)=2024&%E5%89%8D%20N%20%E5%90%8D=3"
+    data = client.get(f"{WB}/url-state?{query}&:embed=y&case=default").json()
+    assert data["applied"] == ["Region", "YEAR(Order Date)", "前 N 名"]
+    assert data["ignored"] == []
+    assert data["state"]["filters"]["f_region"]["values"] == ["West", "East"]
+    assert data["state"]["filters"]["year(f_order_date)"]["values"] == [2024]
+    assert data["state"]["parameters"] == {"p_parameter_1": 3}
+    plain = client.post(f"{WB}/worksheets/ws_monthly_profit/render").json()
+    filtered = client.post(f"{WB}/worksheets/ws_monthly_profit/render", json=data["state"]).json()
+    assert filtered["applied"] == ["f_region", "year(f_order_date)"]
+    assert 0 < filtered["rows"] < plain["rows"]
+
+
+def test_url_state_skips_unknown_parameters(client: TestClient) -> None:
+    """認不得的參數略過並附原因；彙總計算與表計算的欄位不套用（否則每張工作表都查詢失敗）。"""
+    data = client.get(
+        f"{WB}/url-state",
+        params=[
+            ("region", "West"),
+            ("Quantity", "many"),
+            ("利潤排名", "1"),
+            ("區域總銷售", "1000"),
+            ("Category", "Furniture"),
+        ],
+    ).json()
+    assert data["applied"] == ["區域總銷售", "Category"]
+    assert [item["name"] for item in data["ignored"]] == ["region", "Quantity", "利潤排名"]
+    assert "大小寫須相符" in data["ignored"][0]["reason"]
+    for sheet in client.get("/api/workbooks").json()[0]["worksheets"]:
+        response = client.post(f"{WB}/worksheets/{sheet['id']}/render", json=data["state"])
+        assert response.status_code == 200, response.text
+    # 沒有參數：空的狀態
+    empty = client.get(f"{WB}/url-state").json()
+    assert empty["state"]["filters"] == {} and empty["applied"] == [] and empty["ignored"] == []
+    assert client.get("/api/workbooks/nope/url-state?Region=West").status_code == 404
+
+
 def test_render_default_and_worksheet_by_name(client: TestClient) -> None:
     by_id = client.post(f"{WB}/worksheets/ws_monthly_profit/render").json()
     by_name = client.post(f"{WB}/worksheets/Monthly%20Profit/render", json={}).json()
