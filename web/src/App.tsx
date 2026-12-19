@@ -721,6 +721,12 @@ function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
   if (error)
     return (
       <main className="home">
+        <div className="home-header">
+          <nav className="project-trail" aria-label="導覽路徑">
+            <Link to="/">報表</Link>
+          </nav>
+          <UserBar me={me} />
+        </div>
         <p className="error">找不到這份報表：{error}</p>
         <p>
           <Link to="/">回到報表清單</Link>

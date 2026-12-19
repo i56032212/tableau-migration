@@ -320,8 +320,7 @@ def test_owner_manages_report_on_report_page(tmp_path: Path) -> None:
         # 重新整理之後：不是擁有者了，剛才設的權限（Analysts 拒絕，carol 在裡面）對她生效，報表看不到了
         page.reload()
         expect(page.locator(".error")).to_contain_text("找不到這份報表")
-        # bob 看得到報表（All Users 可以檢視），但沒有「管理」
-        page.get_by_role("link", name="回到報表清單").click()
+        # bob 看得到報表（All Users 可以檢視），但沒有「管理」；找不到報表的頁面上也可以切換使用者
         with page.expect_navigation():
             page.select_option(".userbar select", "bob")
         page.goto(f"{url}/w/{report}/views")
