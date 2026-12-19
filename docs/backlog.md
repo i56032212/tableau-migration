@@ -1,6 +1,7 @@
 # 待辦與待驗證
 
-2026-11-16 整理。功能的現況以 `docs/editor-coverage.md` 與 README 為準；這裡只列還沒做、還沒驗證與待決定的事。
+2026-11-16 整理。功能的現況以 `docs/editor-coverage.md`（編輯器）、`docs/server-coverage.md`（伺服器端對 Tableau Server）
+與 README 為準；這裡只列還沒做、還沒驗證與待決定的事。
 做完一項就從這裡移除，並更新對應的文件。
 
 ## 一、還沒做的 Tableau 功能

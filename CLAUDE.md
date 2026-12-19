@@ -2,7 +2,8 @@
 
 自建平台取代 Tableau Server 與 Tableau Desktop。目標是「無痛移轉」：移轉後的數字可以驗證與 Tableau 相同。
 對照的版本是公司目前的 Tableau 2021.2.7。功能的說明在 `README.md`，編輯器的涵蓋範圍在
-`docs/editor-coverage.md`，還沒做與還沒驗證的在 `docs/backlog.md`。
+`docs/editor-coverage.md`，伺服器端與 Tableau Server 的對照在 `docs/server-coverage.md`，還沒做與還沒驗證的在
+`docs/backlog.md`。
 
 ## 目標與範圍（使用者的決定）
 
