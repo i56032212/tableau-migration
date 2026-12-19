@@ -146,8 +146,11 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   （`GET /api/reports/{報表}/manage`、`/extract-tasks`；改名與換擁有者誰能做是推定的，見 README「已知限制與待驗證」）。
   第四批（管理面）：權限對話框裡的「有效權限」（`GET /api/admin/effective`、`tmig.access.permissions.explain`）、
   站台管理的「使用統計」分頁、使用者的「編輯」（顯示名稱與 email）。
-  第一批的完整測試（6f7b4fc，Windows、沒有資料庫引擎）：3042 項通過、145 項略過；舊連結轉址（ae48ba0）：3049 項通過、
-  145 項略過。
+  完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、
+  ae48ba0 3049 項、c767f55（第二、三批）3056 項、1de8b94（第四批與兩個小修正）3059 項通過；7266c18、a7e28d1、25d74d4
+  沒有單獨跑，由後面的 commit 一起測。**這幾批都還沒在有引擎的 Linux 環境跑過，也沒有與 Tableau Server 並排比對**。
+  還沒做的（依第十四節）：檢視者可以改的篩選與排序（B8、B9、B11、B26、B27）、PDF 直接下載（C9、B20）、匯入使用者（H3）、
+  內嵌與 API、維運；依檢視者身分連資料庫與 Web 編輯要使用者先決定。
   每修一批要同步更新 `docs/server-coverage.md` 的那幾列與開頭的統計
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知
   使用者後，使用者決定照樣把離線安裝檔發布到公開的 Release；repo 的公開與否由使用者決定，不要自己改，也不要在
