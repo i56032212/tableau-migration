@@ -53,7 +53,7 @@ type Records = Record<string, unknown>[];
 type Spec = Record<string, any>;
 
 /** 主要的編碼（圖層的第一層有 x、y 的那一層）。 */
-function mainEncoding(spec: Spec): Record<string, any> {
+export function mainEncoding(spec: Spec): Record<string, any> {
   if (spec.encoding) return spec.encoding;
   const layer = (spec.layer ?? []).find((l: Spec) => l.encoding?.x || l.encoding?.y);
   return layer?.encoding ?? {};

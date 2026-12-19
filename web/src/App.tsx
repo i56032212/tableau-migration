@@ -49,12 +49,15 @@ import { SessionGate, UserBar } from "./Session";
 import {
   fieldKey,
   filterQuery,
+  highlightsFor,
   keepMarks,
   pendingTitle,
   restoredState,
   setDrill,
+  setSort,
   SHARE_PARAM,
   stateFor,
+  legendClicked,
   tooltipStateFor,
   type ViewState,
   withUrlState,
@@ -1637,6 +1640,12 @@ function WorkbookPage({
               onDrill={(key, delta) => changeView(setDrill(view, worksheet.id, key, delta))}
               tooltipState={(target, mark) => tooltipStateFor(ir, worksheet.id, target, view, mark)}
               onKeep={(mode, marks) => changeView(keepMarks(view, worksheet.id, mode, marks))}
+              highlighted={highlightsFor(ir, worksheet.id, view)}
+              onSort={(sort) => changeView(setSort(view, worksheet.id, sort))}
+              onLegend={(key, value, additive) => {
+                const next = legendClicked(view, worksheet.id, key, value, additive);
+                if (next !== view) changeView(next);
+              }}
             />
           </div>
           {view && <SheetControls ir={ir} workbook={workbook} worksheet={worksheet} view={view} onView={changeView} />}

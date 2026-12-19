@@ -1489,6 +1489,27 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
   - 伺服器拒絕時（例如同一個 Project 裡已經有同名的報表），原因顯示在對話框上面，對話框不關
 - **瀏覽器分頁的標題**：檢視是「view 的名稱 - 報表的名稱」，報表頁是報表的名稱，站台管理、我的訂閱、資料源是頁面的
   名稱；桌面版的視窗標題不跟著變
+- **檢視者改篩選與排序**（`tmig.planner.state`、`tmig.planner.viewsort`、`web/src/Controls.tsx`、
+  `web/src/sortButtons.ts`）：改的都記在檢視狀態、不改報表，所以可以復原與還原，也跟著分享連結與自訂檢視走。狀態
+  只帶結構化的值（比對方式與文字、期間與 N、欄位鍵與方向），不帶公式與 SQL：萬用字元比對的條件由伺服器依欄位組出來，
+  排序的依據只能是工作表上已有的量值。推定的部分與沒做的見「已知限制與待驗證」
+  - **相對日期的篩選卡**：顯示目前的設定（「最近 3 個月」），點開可以改期間（年、季、月、週、日）與範圍（上一期、
+    本期、下一期、本期至今、最近 N 期、接下來 N 期）；基準日與「包含 Null」照作者的設定
+  - **萬用字元比對的篩選卡**：文字輸入框，按 Enter 或離開輸入框時套用，不分大小寫。`tab*` 是開頭為、`*tab` 是
+    結尾為、`*tab*` 是包含，沒有 `*` 時照卡片目前的比對方式（預設是包含）；✕ 清除文字（顯示所有的值）。卡片的
+    選單可以換比對方式（包含、開頭為、結尾為、完全符合）與包含／排除符合的值
+  - **依公式的條件篩選**（例如 `SUM([Sales]) > 5000`）：卡片是成員的多選清單，選的是先選取的成員，條件照樣套用
+    （之前是唯讀的公式文字；以控制項或網址參數選成員時條件也不再被取代）
+  - **篩選卡的選單**（滑到卡片上，標題列右邊的 ▾）：顯示的值（資料庫中的所有值、只顯示相關的值；工作表有內容篩選
+    時多一項內容中的所有值）與包含值／排除值（多選的卡片；作者關掉「顯示包含／排除」的卡片沒有這兩項，IR 的
+    `ControlOptions.menu_exclude`）。顯示的值只在這個畫面上換，不進分享連結與自訂檢視
+  - **排序圖示**：滑鼠在圖上時，量值座標軸的標題、Measure Names 在欄或列上時各量值的標題、畫成座標軸標題的離散
+    維度欄位標籤旁邊出現圖示（正在排序的一直顯示）。點一下遞減、兩下遞增、三下清除。座標軸與量值標題排序的是
+    對面架上最內層的維度，外層維度的每個值之內各自排序（巢狀排序）；欄位標籤依字母順序。render 的回應以 `sorting`
+    列出可以排序的地方與目前的排序。切入之後可以排序下一層；排序的維度或量值已經不在檢視上時（切入後收合、報表
+    改版後的舊連結）那一項不套用，檢視照常
+  - **點圖例醒目提示**：點色彩圖例的項目，這個值的標記醒目、其餘淡化，不重新查詢；再點一次或點圖上的空白處取消，
+    按住 Ctrl／⌘／Shift 加選。工作表上的圖例（含 Measure Names 的色彩圖例）與 dashboard 的圖例區塊都可以
 
 ## 地圖
 
@@ -2284,9 +2305,34 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   `show-apply='true'`、`show-exclude` 與 `values='context'` 解析成 `ControlOptions`
   （https://github.com/smartinternz02/SPS-9541-Horticulture 、https://github.com/JAM5BOCsAdi/Data_Analyst_Tableau 的
   Filters.twb 等）。.twb 只寫與預設不同的，公開報表的 show-exclude 只有 'false'：推定 Tableau 預設在篩選卡選單上顯示
-  「包含／排除」，平台預設不顯示排除的勾選框。`show-null-ctrls`、`show-domain`（推定是讀數）、`show-slider`、
+  「包含／排除」，平台預設不顯示排除的勾選框（2026-12-19 起篩選卡的選單上有「包含值／排除值」，寫了 'false' 的卡片
+  沒有，見下面「檢視者改篩選與排序」）。`show-null-ctrls`、`show-domain`（推定是讀數）、`show-slider`、
   `show-morefewerbutton`、`show-mode`、`show-filter-state`、`show-reldate-picker` 平台沒有，記為略過（選項名稱依
   https://help.tableau.com/v2021.2/pro/desktop/en-us/filtering.htm ，2026-11-23 查閱）
+- **檢視者改篩選與排序（2026-12-19）**：依 Tableau 目前版本的說明文件實作（2026-12-19 查閱；`help.tableau.com/current`
+  的頁面，不是 2021.2 專屬的），**沒有與 Tableau 並排比對**：
+  - 排序圖示（https://help.tableau.com/current/pro/desktop/en-us/sortgroup_sorting_computed_howto.htm ）：文件寫明點一下遞減、兩下遞增、三下清除（「所有情況」都一樣，所以字母順序的第一下也做成
+    遞減，沒有在 Tableau 上確認）、從座標軸排序套用在最內層的維度而且是巢狀排序。**沒做的**：維度成員標題上的圖示
+    （文件的例子是依某一欄的量值排序列）、欄位標籤上「選一個欄位來排序」的選單、多個維度並排時列標題上方的欄位標籤
+    （目前只有畫成座標軸標題的標籤有圖示）。作者以「Show Sort Controls」關掉排序圖示的設定沒有解析（.twb 的寫法
+    沒查到），圖示一律出現。排序依據限彙總的量值：Table Calculation 與預測的座標軸沒有圖示，Tableau 有沒有沒確認
+  - 篩選卡的選單（https://help.tableau.com/current/pro/desktop/en-us/filtering.htm ）：文件列的是只顯示相關的值、資料庫中的所有值、內容中的所有值（註明只有 Tableau
+    Desktop 有；平台在檢視器上有內容篩選時也列出）、階層中的所有值（平台沒有）、包含值與排除值，以及自訂選項
+    「顯示包含／排除」。`show-exclude='false'` 推定就是關掉這個選項（公開報表只看過 'false'）；這種卡片在檢視器上
+    沒有端到端測試（示範報表沒有這個設定）。控制項類型的切換、「顯示所有值」的按鈕沒有
+  - 萬用字元比對：文件只說輸入幾個字元、`*` 是萬用字元（`tab*` 是開頭為）、不分大小寫。**推定**：沒有 `*` 時是
+    「包含」、清空文字是所有的值；比對方式的選單是平台加的（文件沒有）。認得的條件寫法
+    （`CONTAINS(LOWER([欄位]), LOWER('文字'))`、STARTSWITH、ENDSWITH、相等與 `ISNULL(…) OR NOT …` 的排除）取自示範
+    報表，沒有以 Tableau 存出的報表核對；認不出來的條件當成依公式的條件篩選（成員清單）。卡片類型是萬用字元比對、
+    但報表裡還沒有輸入過文字的一般篩選（`mode='pattern'`）仍是輸入完整值的控制項（見 `docs/backlog.md`）
+  - 依公式的條件篩選：控制項與網址參數選的成員與條件同時套用（2026-12-19 之前選了成員條件就被取代）——依 Tableau
+    篩選對話框「一般」與「條件」兩個分頁同時作用的理解，沒有比對
+  - 相對日期（https://help.tableau.com/current/pro/desktop/en-us/qs_relative_dates.htm ）：文件說相對日期篩選可以顯示成卡片、「最近 N 期」包含整個本期；卡片上能改哪些選項
+    文件沒有列，照編輯器篩選對話框的選項做（推定）。「接下來 N 期」是本期起的 N 期（與編輯器相同）。基準日檢視者
+    不能改；Tableau 的卡片選單會顯示實際的日期範圍，平台沒有
+  - 圖例的醒目提示（https://help.tableau.com/current/pro/desktop/en-us/actions_highlight_colorlegend.htm ）：文件說開著圖例醒目提示時，選圖例的項目會醒目這一項的標記、淡化其餘的，而且
+    預設是雙向（從檢視上選標記也會醒目）。平台只有圖例到標記這個方向，沒有圖例上的醒目提示按鈕；怎麼取消文件沒寫，
+    平台是再點一次或點空白處。形狀的圖例不能點，大小的圖例沒有試過
 - **頁面的顯示歷程（推定的部分）**：`<page-trail-options>` 的 `enabled`、`mark-type='all'`、`lines`、`marks`、`size`
   解析成 `Worksheet.page_history`（約 200 份公開報表）。說明文件
   （https://help.tableau.com/v2021.2/pro/desktop/en-us/buildmanual_shelves.htm ，2026-11-23）列了選項、沒有寫 XML：

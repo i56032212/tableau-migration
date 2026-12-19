@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import embed, { type Result } from "vega-embed";
 import { api, fileUrl } from "./api";
-import { headerAtPoint, type HeaderMove, type HeaderTarget, startHeaderDrag } from "./headerDrag";
+import { headerAtPoint, type HeaderMove, type HeaderTarget, MEASURE_NAMES_KEY, startHeaderDrag } from "./headerDrag";
+import { placeSortButtons, sortTargets } from "./sortButtons";
 import { fitOf, VIEW_SIGNAL, type Viewport, visibleBox, zoomableMap, zoomAt, type ZoomState } from "./mapZoom";
 import { animateMarks, type MarkAnimation, type MarkKey, type MarkSnapshot, motionAllowed, type RunningAnimation, snapshotMarks } from "./markAnimation";
 import { prepareShapeImages, shapeImage, type ShapeLegend } from "./shapeImages";
@@ -12,7 +13,7 @@ import { bundledFontsReady } from "./fonts";
 import { summarize } from "./summaryStats";
 import { layoutTextSegments } from "./textSegments";
 import { newQueryId, registerView, resumeAllViews, stopAllViews } from "./viewUpdates";
-import type { FitMode, Mark, QueryState, RenderResponse, Scalar, TextStyle, TooltipSheetInfo } from "./types";
+import type { FitMode, Mark, QueryState, RenderResponse, Scalar, SortValue, TextStyle, TooltipSheetInfo } from "./types";
 
 /** 標記上的互動：點選（含空白處，mark 為 null）、滑過、移開。座標為視窗座標。 */
 export interface MarkEvent {
@@ -77,6 +78,13 @@ interface Props {
   onHeaderMenu?: (target: HeaderTarget & { x: number; y: number }) => void;
   /** 標記的動畫（格式＞動畫，見 markAnimation.ts）：查詢的結果改變時標記移到新的位置；null、省略時不做 */
   animation?: MarkAnimation | null;
+  /** 檢視器：點了座標軸、標題或欄位標籤旁的排序圖示（見 sortButtons.ts）；沒有傳入時不顯示排序圖示 */
+  onSort?: (sort: SortValue) => void;
+  /**
+   * 檢視器：點了圖例的項目（醒目提示這個值的標記）——欄位鍵、值，additive 是按住 Ctrl／⌘／Shift；Measure Names 的
+   * 圖例時欄位鍵是 measure_names、值是量值在 Measure Values 卡上的位置。沒有傳入時點圖例沒有反應
+   */
+  onLegend?: (key: string | null, value: Scalar, additive: boolean) => void;
   /**
    * 畫圖的附註（左下角的標示）：warnings（預設，檢視器）只在有「沒有畫出來、算不出來或畫得不同」的附註時標示、
    * 只列出它們；all（編輯器）連單純的說明也列出；none 不標示（工具提示中的工作表）
@@ -1023,6 +1031,8 @@ export function WorksheetView({
   onHeaderMove,
   onHeaderMenu,
   animation,
+  onSort,
+  onLegend,
   showNotes = "warnings",
 }: Props) {
   const chartRef = useRef<HTMLDivElement>(null);
@@ -1039,6 +1049,12 @@ export function WorksheetView({
   const onHeaderMenuRef = useRef(onHeaderMenu);
   onHeaderMenuRef.current = onHeaderMenu;
   const headerMenus = onHeaderMenu !== undefined;
+  const onSortRef = useRef(onSort);
+  onSortRef.current = onSort;
+  const sortButtons = onSort !== undefined;
+  const onLegendRef = useRef(onLegend);
+  onLegendRef.current = onLegend;
+  const legendClicks = onLegend !== undefined;
   // 動畫：重畫之前記下的標記（查詢結果改變之後的新圖從這裡移過去）
   const animationRef = useRef(animation ?? null);
   animationRef.current = animation ?? null;
@@ -1216,13 +1232,20 @@ export function WorksheetView({
     const marks = JSON.parse(selectedKey) as Mark[];
     // 醒目提示：只比對這張工作表上有的欄位；完全沒有相同欄位的條件不影響這張工作表
     const present = new Set(Object.values(dimensions));
+    // Measure Names 的圖例：比對量值在 Measure Values 卡上的位置
+    const folded = records.some((r) => r && "__mn_i" in r);
+    if (folded) present.add(MEASURE_NAMES_KEY);
+    const litOf = (record: Record<string, unknown>): Mark => {
+      const mark = markOf(record, dimensions);
+      return folded && "__mn_i" in record ? { ...mark, [MEASURE_NAMES_KEY]: record.__mn_i as Scalar } : mark;
+    };
     const lit = ((JSON.parse(highlightKey) as Mark[] | null) ?? [])
       .map((h) => Object.fromEntries(Object.entries(h).filter(([k]) => present.has(k))) as Mark)
       .filter((h) => Object.keys(h).length > 0);
     if (marks.length || lit.length) {
       // 以原始值比對（Vega 會把日期欄解析成 Date，所以用回應中未經處理的資料）
       const rows = records
-        .map((record, i) => [markOf(record, dimensions), i] as const)
+        .map((record, i) => [litOf(record), i] as const)
         .filter(
           ([mark]) =>
             // 選取的標記中這張工作表有的欄位都要相同；資料列沒有那個欄位（別的標記圖層的標記）時不算
@@ -1344,6 +1367,39 @@ export function WorksheetView({
       onHeaderMenuRef.current?.({ ...target, x: event.clientX, y: event.clientY });
     };
     if (headerMenus) element.addEventListener("contextmenu", headerMenu);
+    /** 點圖例的項目（檢視器）：醒目提示這個值的標記；不再當成點在空白處（清除選取） */
+    const legendClick = (event: MouseEvent) => {
+      const svg = element.querySelector<SVGSVGElement>(":scope > svg, :scope > .frozen-host > svg");
+      if (event.button !== 0 || !svg || !view || !onLegendRef.current) return;
+      const target = headerAtPoint(element, svg, spec, records, dimensions, event.clientX, event.clientY);
+      if (target?.where === "legend") {
+        event.stopPropagation();
+        onLegendRef.current(target.key, target.value, event.ctrlKey || event.metaKey || event.shiftKey);
+        return;
+      }
+      // 點在空白處（不是標記、標題，也不是拖曳之後放開）：取消圖例的醒目提示
+      const dragged = legendDown !== null && Math.hypot(event.clientX - legendDown[0], event.clientY - legendDown[1]) > 4;
+      const item = (event.target as any)?.__data__;
+      const blank = event.target instanceof SVGElement && (!item || item.mark?.marktype === "group");
+      if (!target && blank && !dragged) onLegendRef.current(null, null, false);
+    };
+    let legendDown: [number, number] | null = null;
+    const legendPress = (event: MouseEvent) => {
+      legendDown = [event.clientX, event.clientY];
+    };
+    if (legendClicks) {
+      element.addEventListener("click", legendClick, true);
+      element.addEventListener("mousedown", legendPress, true);
+      element.dataset.legend = "click";
+    } else delete element.dataset.legend;
+    /** 排序圖示（檢視器）：畫好、固定好標題之後放在座標軸的標題與 Measure Names 的標題旁邊 */
+    let sortTimer: number | undefined;
+    const placeSorts = () => {
+      const svg = element.querySelector<SVGSVGElement>(":scope > svg, :scope > .frozen-host > svg");
+      if (!svg || !response.sorting || !onSortRef.current) return;
+      const targets = sortTargets(svg, spec, records, dimensions, measures, response.sorting);
+      placeSortButtons(element, svg, targets, (sort) => onSortRef.current?.(sort));
+    };
     // 自訂的圖片形狀：先載入圖片（並套用顏色）填進資料列，再畫圖
     prepareShapeImages(spec, workbook)
       .catch(() => undefined)
@@ -1448,6 +1504,14 @@ export function WorksheetView({
         }
         // 捲動時與 Tableau 相同，欄標題、座標軸與列標題固定在區塊邊緣
         freezeHeaders(element, result, scroll, (original.usermeta?.background as string | undefined) ?? undefined);
+        if (sortButtons && response.sorting) {
+          placeSorts();
+          // 圖照新的寬度重排之後文字的位置變了：重新放
+          result.view.addResizeListener(() => {
+            window.clearTimeout(sortTimer);
+            sortTimer = window.setTimeout(() => !disposed && placeSorts(), 200);
+          });
+        }
         // 列印分頁（printPages.ts）：資料區（座標軸、欄列標題與圖例以外）在 SVG 中的位置與大小
         const [plotX, plotY] = result.view.origin();
         element.dataset.plot = [plotX, plotY, result.view.width(), result.view.height()].map((n) => Math.round(Number(n) * 100) / 100).join(",");
@@ -1553,6 +1617,10 @@ export function WorksheetView({
       if (animationRef.current && view && motionAllowed()) marksBefore.current = { response, marks: snapshotMarks(element, keyOf) };
       element.removeEventListener("mousedown", headerDown);
       element.removeEventListener("contextmenu", headerMenu);
+      element.removeEventListener("click", legendClick, true);
+      element.removeEventListener("mousedown", legendPress, true);
+      element.querySelectorAll(".sort-button").forEach((node) => node.remove());
+      window.clearTimeout(sortTimer);
       window.clearTimeout(leaveTimer);
       window.clearTimeout(viewTimer);
       window.clearTimeout(hoverTimer);
@@ -1563,7 +1631,7 @@ export function WorksheetView({
       viewRef.current = null;
       setTip(null);
     };
-  }, [response, workbook, hideLegend, showTable, interactive, selectedKey, highlightKey, fit, vizTooltips, canKeep, movable, sortable, headerMenus, relayout]);
+  }, [response, workbook, hideLegend, showTable, interactive, selectedKey, highlightKey, fit, vizTooltips, canKeep, movable, sortable, headerMenus, sortButtons, legendClicks, relayout]);
 
   // 地圖的選取工具（矩形、半徑、套索）：選了工具之後在圖上拖曳，範圍內的標記都選取
   const [tool, setTool] = useState<SelectTool | null>(null);

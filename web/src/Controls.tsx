@@ -10,9 +10,12 @@ import {
   findFilter,
   memberLabel,
   parameterLabel,
+  PERIODS,
+  relativeOf,
   selectedValues,
 } from "./state";
-import type { FilterValue, IR, Parameter, QueryState, Scalar, SetValue, Zone } from "./types";
+import type { FilterValue, IR, Parameter, PatternValue, QueryState, RelativeValue, Scalar, SetValue, Zone } from "./types";
+import { parseWildcard, patternOf, WILDCARD_MATCHES } from "./wildcard";
 
 interface FilterProps {
   ir: IR;
@@ -73,33 +76,364 @@ export function HighlighterControl({
   );
 }
 
-/** 依 IR 的篩選控制項：單選、多選、範圍、日期範圍、輸入。 */
+/** 依 IR 的篩選控制項：單選、多選、範圍、日期範圍、輸入、相對日期、萬用字元比對。 */
 export function FilterControl(props: FilterProps) {
   const { ir, zone } = props;
   const control = zone.control ?? "multi_list";
-  if (control === "relative_date" || control === "condition") {
-    // 相對日期與條件篩選：顯示目前的設定（檢視器尚不能修改）
+  if (control === "relative_date") return <RelativeDateControl {...props} />;
+  if (control === "condition") {
     const use = zone.field!;
-    const filter = findFilter(ir, zone.worksheet!, fieldKey({ ...use, date: null }));
-    const text =
-      control === "relative_date" && filter?.kind === "relative_date"
-        ? describeRelative(filter)
-        : filter?.kind === "condition"
-          ? `條件：${filter.condition}`
-          : "（找不到篩選）";
-    return (
-      <fieldset className="control" data-control={control}>
-        <legend>{fieldCaption(ir, use)}</legend>
-        <div className="fixed-filter" title="此篩選在 Tableau 中設定，檢視器尚不能修改">
-          {text}
-        </div>
-      </fieldset>
-    );
+    const filter = findFilter(ir, zone.worksheet!, fieldKey(use));
+    const field = ir.datasources.flatMap((d) => d.fields).find((f) => f.id === use.field);
+    const pattern = filter?.kind === "condition" && field ? parseWildcard(filter.condition ?? "", field.name) : null;
+    // 萬用字元比對：輸入文字；其他的條件（依公式、依欄位）：條件不變，控制項選的是先選取的成員
+    if (pattern || props.state?.[fieldKey(use)]?.pattern) return <WildcardControl {...props} original={pattern} />;
+    if (filter?.kind !== "condition") {
+      return (
+        <fieldset className="control" data-control={control}>
+          <legend>{fieldCaption(ir, use)}</legend>
+          <div className="fixed-filter">（找不到篩選）</div>
+        </fieldset>
+      );
+    }
+    return <SelectionControl {...props} zone={{ ...zone, control: "multi_list" }} shown="condition" />;
   }
   return <SelectionControl {...props} />;
 }
 
-function SelectionControl({ ir, workbook, zone, state, onChange, query }: FilterProps) {
+/**
+ * 浮在 dashboard 上面的小視窗（相對日期的選項、篩選卡的選單）：以視窗座標定位在按鈕下方（下方放不下時往上開），
+ * 捲動或視窗大小改變時跟著按鈕；點別的地方或按 Esc 收起來。inside：按鈕與小視窗所在的元素（點它裡面不算點別的地方）。
+ */
+function usePopup(
+  open: boolean,
+  close: () => void,
+  anchor: React.RefObject<HTMLElement | null>,
+  inside: React.RefObject<HTMLElement | null>,
+): React.CSSProperties | null {
+  const [style, setStyle] = useState<React.CSSProperties | null>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useLayoutEffect(() => {
+    if (!open) {
+      setStyle(null);
+      return;
+    }
+    const place = (event?: Event) => {
+      const button = anchor.current;
+      if (!button || (event?.target instanceof Node && inside.current?.contains(event.target))) return;
+      const rect = button.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom - POPUP_MARGIN;
+      const above = rect.top - POPUP_MARGIN;
+      const up = below < POPUP_ROOM && above > below;
+      setStyle({
+        left: Math.max(POPUP_MARGIN, Math.min(rect.left, window.innerWidth - POPUP_WIDTH - POPUP_MARGIN)),
+        maxHeight: Math.max(POPUP_LEAST, Math.min(POPUP_HEIGHT, up ? above : below)),
+        ...(up ? { bottom: window.innerHeight - rect.top + 1 } : { top: rect.bottom + 1 }),
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, anchor, inside]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !inside.current?.contains(event.target)) closeRef.current();
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeRef.current();
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open, inside]);
+  return style;
+}
+
+interface MenuGroup {
+  label: string;
+  options: { label: string; checked: boolean; onSelect: () => void }[];
+}
+
+/**
+ * 篩選卡右上角的選單（Tableau 篩選卡的下拉選單中檢視者可以改的：顯示哪些值、包含或排除、比對方式）：
+ * 滑過控制項時出現，每一組選項擇一。
+ */
+function CardMenu({ title, groups }: { title: string; groups: MenuGroup[] }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popup = usePopup(open, () => setOpen(false), buttonRef, wrapRef);
+  if (groups.length === 0) return null;
+  return (
+    <span className="card-menu" ref={wrapRef} data-open={open ? "true" : undefined}>
+      <button
+        type="button"
+        className="card-menu-button"
+        ref={buttonRef}
+        aria-label={`${title} 的選單`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="篩選的選項"
+        onClick={() => setOpen(!open)}
+      >
+        ▾
+      </button>
+      {open && (
+        <div className="card-popup" role="menu" aria-label={`${title} 的選單`} style={popup ?? { visibility: "hidden" }}>
+          {groups.map((group) => (
+            <div key={group.label} role="group" aria-label={group.label} className="card-menu-group">
+              {group.options.map((option) => (
+                <button
+                  key={option.label}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={option.checked}
+                  onClick={() => {
+                    option.onSelect();
+                    setOpen(false);
+                  }}
+                >
+                  <span aria-hidden className="check">{option.checked ? "✓" : ""}</span>
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
+const RELATIVE_PERIODS: [RelativeValue["period"], string][] = [
+  ["year", "年"],
+  ["quarter", "季"],
+  ["month", "月"],
+  ["week", "週"],
+  ["day", "日"],
+];
+type RelativeChoice = "previous" | "current" | "next" | "to_date" | "last_n" | "next_n";
+
+/** 相對日期的設定是選單裡的哪一項；不是其中任何一項時（例如 3 個月前到上個月）為 null。 */
+function relativeChoice(value: RelativeValue): RelativeChoice | null {
+  if (value.first === value.last) {
+    if (value.first === 0) return value.include_future || value.period === "day" ? "current" : "to_date";
+    if (value.first === -1) return "previous";
+    if (value.first === 1) return "next";
+    return null;
+  }
+  if (value.last === 0 && value.first < 0) return "last_n";
+  if (value.first === 0 && value.last > 0) return "next_n";
+  return null;
+}
+
+/** 選單的一項 → 相對日期的設定（與編輯器的篩選對話框相同：最近 N 個期間含本期）。 */
+function relativeFor(period: RelativeValue["period"], choice: RelativeChoice, n: number): RelativeValue {
+  const pick = choice === "to_date" && period === "day" ? "current" : choice;
+  const [first, last] =
+    pick === "previous" ? [-1, -1] : pick === "next" ? [1, 1] : pick === "last_n" ? [1 - n, 0] : pick === "next_n" ? [0, n - 1] : [0, 0];
+  return { period, first, last, include_future: pick !== "to_date" };
+}
+
+/**
+ * 相對日期的篩選卡（Tableau 的 Relative Date）：按鈕上是目前的設定（例如「最近 3 個月」），按了展開——選期間
+ * （年、季、月、週、日）與範圍（上一期、本期、下一期、本期至今、最近 N 期、接下來 N 期），選了就套用。
+ * 基準日不變（作者設定的固定日期，或今天）。
+ */
+function RelativeDateControl({ ir, zone, state, onChange }: FilterProps) {
+  const use = zone.field!;
+  // 相對日期篩選一律以日期本身計算（與欄位實例的日期部分無關）
+  const key = fieldKey({ ...use, date: null });
+  const filter = findFilter(ir, zone.worksheet!, key);
+  const value = state?.[key]?.relative ?? (filter?.kind === "relative_date" ? relativeOf(filter) : null);
+  const title = fieldCaption(ir, { ...use, date: null });
+  const [open, setOpen] = useState(false);
+  const fieldRef = useRef<HTMLFieldSetElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popup = usePopup(open, () => setOpen(false), buttonRef, fieldRef);
+  // 「最近 1 個月」與「本月」是同一個設定：記下檢視者點的是哪一項，選單才不會跳到另一項
+  const [picked, setPicked] = useState<RelativeChoice | null>(null);
+  const [count, setCount] = useState<number | null>(null);
+  // 正在輸入的 N：輸入框先照打的字顯示（清空再打也可以），是 1 到 9999 的整數時才套用
+  const [typed, setTyped] = useState<{ which: string; text: string } | null>(null);
+  if (!value) {
+    return (
+      <fieldset className="control" data-control="relative_date">
+        <legend>{title}</legend>
+        <div className="fixed-filter">（找不到篩選）</div>
+      </fieldset>
+    );
+  }
+  const derived = relativeChoice(value);
+  const n = count ?? (derived === "last_n" ? 1 - value.first : derived === "next_n" ? value.last + 1 : 3);
+  const same = (a: RelativeValue, b: RelativeValue) =>
+    a.period === b.period && a.first === b.first && a.last === b.last && a.include_future === b.include_future;
+  const choice = picked && same(relativeFor(value.period, picked, n), value) ? picked : derived;
+  const apply = (period: RelativeValue["period"], next: RelativeChoice, amount: number) => {
+    setPicked(next);
+    setCount(amount);
+    onChange(key, { relative: relativeFor(period, next, amount) });
+  };
+  const [unit, current, previous, following] = PERIODS[value.period] ?? PERIODS.day;
+  const fixed: [RelativeChoice, string][] = [
+    ["previous", previous],
+    ["current", current],
+    ["next", following],
+    ...(value.period === "day" ? [] : ([["to_date", `${current}至今`]] as [RelativeChoice, string][])),
+  ];
+  const group = `relative-${zone.id}`;
+  const amount = (which: "last_n" | "next_n", label: string) => (
+    <label>
+      <input type="radio" name={group} checked={choice === which} onChange={() => apply(value.period, which, n)} />
+      {label}
+      <input
+        type="number"
+        min={1}
+        max={9999}
+        value={typed?.which === which ? typed.text : n}
+        aria-label={`${label}幾${unit}`}
+        onChange={(e) => {
+          setTyped({ which, text: e.target.value });
+          const parsed = Number(e.target.value);
+          if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 9999) apply(value.period, which, parsed);
+        }}
+        onBlur={() => setTyped(null)}
+      />
+      {unit}
+    </label>
+  );
+  return (
+    <fieldset className="control" data-control="relative_date" ref={fieldRef}>
+      <legend>{title}</legend>
+      <button
+        type="button"
+        className="dropdown"
+        ref={buttonRef}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${title}：${describeRelative(value)}`}
+        onClick={() => setOpen(!open)}
+      >
+        <span className="summary">{describeRelative(value)}</span>
+        <span aria-hidden>▾</span>
+      </button>
+      {open && (
+        <div className="card-popup relative-popup" role="dialog" aria-label={`${title} 的相對日期`} style={popup ?? { visibility: "hidden" }}>
+          <div className="relative-periods" role="group" aria-label="期間">
+            {RELATIVE_PERIODS.map(([period, label]) => (
+              <button
+                key={period}
+                type="button"
+                aria-pressed={value.period === period}
+                onClick={() => apply(period, choice ?? "current", n)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {fixed.map(([which, label]) => (
+            <label key={which}>
+              <input type="radio" name={group} checked={choice === which} onChange={() => apply(value.period, which, n)} />
+              {label}
+            </label>
+          ))}
+          {amount("last_n", "最近")}
+          {amount("next_n", "接下來")}
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+const NO_PATTERN: PatternValue = { match: "contains", text: "", exclude: false };
+
+/**
+ * 萬用字元比對的篩選卡（Tableau 的 Wildcard Match）：輸入文字，按 Enter 或離開輸入框時套用；名稱符合的值留下
+ * （不分大小寫）。開頭或結尾可以用 * 當萬用字元；清空就是所有的值。比對方式與包含／排除在右上角的選單。
+ */
+function WildcardControl({ ir, zone, state, onChange, original }: FilterProps & { original: PatternValue | null }) {
+  const use = zone.field!;
+  const key = fieldKey(use);
+  const title = fieldCaption(ir, use);
+  const value = state?.[key]?.pattern ?? original ?? NO_PATTERN;
+  const [text, setText] = useState(value.text);
+  // 別處改了（還原、套用自訂檢視）時輸入框跟著改
+  useEffect(() => setText(value.text), [value.text]);
+  const commit = (next: PatternValue) => {
+    if (next.match !== value.match || next.text !== value.text || next.exclude !== value.exclude) onChange(key, { pattern: next });
+  };
+  const label = WILDCARD_MATCHES.find(([match]) => match === value.match)?.[1] ?? "包含";
+  return (
+    <fieldset className="control" data-control="wildcard" data-match={value.match}>
+      <legend>{title}</legend>
+      <div className="wildcard">
+        <input
+          type="text"
+          value={text}
+          aria-label={`${title}：${value.exclude ? "排除" : ""}${label}`}
+          placeholder={`${value.exclude ? "排除" : ""}${label}…`}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => commit(patternOf(text, value))}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit(patternOf(text, value));
+          }}
+        />
+        {text !== "" && (
+          <button
+            type="button"
+            className="wildcard-clear"
+            aria-label={`清除 ${title} 的文字`}
+            title="清除"
+            // 按下時輸入框還沒失去焦點：先清掉，免得失去焦點時又套用舊的文字
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setText("");
+              commit({ ...value, text: "" });
+            }}
+          >
+            ✕
+          </button>
+        )}
+      </div>
+      {/* 選單放在控制項之後（畫面上的位置由樣式決定）：鍵盤先到控制項本身 */}
+      <CardMenu
+        title={title}
+        groups={[
+          {
+            label: "比對方式",
+            options: WILDCARD_MATCHES.map(([match, name]) => ({
+              label: name,
+              checked: value.match === match,
+              onSelect: () => commit({ ...value, match, text: text.trim() }),
+            })),
+          },
+          ...(zone.options?.menu_exclude === false
+            ? []
+            : [
+                {
+                  label: "包含或排除",
+                  options: [
+                    { label: "包含符合的值", checked: !value.exclude, onSelect: () => commit({ ...value, exclude: false, text: text.trim() }) },
+                    { label: "排除符合的值", checked: value.exclude, onSelect: () => commit({ ...value, exclude: true, text: text.trim() }) },
+                  ],
+                },
+              ]),
+        ]}
+      />
+    </fieldset>
+  );
+}
+
+function SelectionControl({ ir, workbook, zone, state, onChange, query, shown }: FilterProps & { shown?: string }) {
   const use = zone.field!;
   const key = fieldKey(use);
   const control = zone.control ?? "multi_list";
@@ -110,8 +444,13 @@ function SelectionControl({ ir, workbook, zone, state, onChange, query }: Filter
   const value = currentFilter(ir, zone.worksheet!, key, state);
 
   const options = zone.options ?? {};
-  // 只顯示相關的值、內容中的所有值：帶著工作表上其他篩選目前的狀態（自己的選取不算）
-  const scoped = zone.relevant ? "relevant" : options.context_values ? "context" : null;
+  // 只顯示相關的值、內容中的所有值：帶著工作表上其他篩選目前的狀態（自己的選取不算）；檢視者可以在篩選卡的
+  // 選單改（只在這個畫面上，不存進報表）
+  const [scopeChoice, setScopeChoice] = useState<"all" | "relevant" | "context" | null>(null);
+  const scope = scopeChoice ?? (zone.relevant ? "relevant" : options.context_values ? "context" : "all");
+  const scoped = scope === "all" ? null : scope;
+  // 選單選了「排除值」：與作者開了「顯示包含／排除」相同，勾選的是要排除的值
+  const [excludeChosen, setExcludeChosen] = useState(false);
   const relevant = useMemo(() => {
     if (!scoped || isRange || !query || !zone.worksheet) return null;
     const { [key]: _own, ...filters } = query.filters ?? {};
@@ -222,8 +561,9 @@ function SelectionControl({ ir, workbook, zone, state, onChange, query }: Filter
   const single = control === "single_dropdown" || control === "single_list" || control === "single_slider";
   const pending = options.show_apply === true && !single && control !== "type_in";
   const shownValue = pending && draft ? draft : value;
-  // 排除（顯示包含／排除）：勾選的是要排除的值
-  const excluding = options.show_exclude === true && shownValue.mode === "exclude";
+  // 排除（顯示包含／排除，或檢視者在選單選了排除值）：勾選的是要排除的值。檢視狀態裡這個欄位是排除時，也是檢視者
+  // 選的（控制項平常只送出包含或全部）：重新載入、從分享連結或自訂檢視開啟之後照樣以排除顯示
+  const excluding = (options.show_exclude === true || excludeChosen || state?.[key]?.mode === "exclude") && shownValue.mode === "exclude";
   const selected = excluding
     ? domain.filter((d) => (shownValue.values ?? []).some((v) => JSON.stringify(v) === JSON.stringify(d)))
     : selectedValues(shownValue, domain);
@@ -235,11 +575,48 @@ function SelectionControl({ ir, workbook, zone, state, onChange, query }: Filter
     else emit({ mode: "include", values });
   };
   const showAll = options.show_all !== false;
+  const sheet = ir.worksheets.find((w) => w.id === zone.worksheet);
+  const hasContext = sheet?.filters.some((f) => f.stage === "context" && !(f.kind !== "tuple" && fieldKey(f.field) === key)) ?? false;
+  const menu: MenuGroup[] = [
+    {
+      label: "顯示的值",
+      options: [
+        { label: "資料庫中的所有值", checked: scope === "all", onSelect: () => setScopeChoice("all") },
+        { label: "只顯示相關的值", checked: scope === "relevant", onSelect: () => setScopeChoice("relevant") },
+        ...(hasContext || scope === "context"
+          ? [{ label: "內容中的所有值", checked: scope === "context", onSelect: () => setScopeChoice("context") }]
+          : []),
+      ],
+    },
+  ];
+  // 作者關掉「顯示包含／排除」的篩選卡，選單上沒有這兩項
+  if (!single && control !== "type_in" && options.menu_exclude !== false) {
+    menu.push({
+      label: "包含或排除",
+      options: [
+        {
+          label: "包含值",
+          checked: !excluding,
+          // 切換時勾選的值不變：排除 → 包含
+          onSelect: () => excluding && emit(selected.length === 0 ? { mode: "all", values: [] } : { mode: "include", values: selected }),
+        },
+        {
+          label: "排除值",
+          checked: excluding,
+          onSelect: () => {
+            setExcludeChosen(true);
+            if (!excluding) emit({ mode: "exclude", values: shownValue.mode === "include" ? selected : shownValue.mode === "exclude" ? (shownValue.values ?? []) : [] });
+          },
+        },
+      ],
+    });
+  }
+  const shownAs = shown ?? control;
 
   if (single) {
     const current = value.mode === "include" && selected.length === 1 ? JSON.stringify(selected[0]) : "__all__";
     return (
-      <fieldset className="control" data-control={control}>
+      <fieldset className="control" data-control={shownAs}>
         <legend>{title}</legend>
         <select
           value={current}
@@ -256,6 +633,7 @@ function SelectionControl({ ir, workbook, zone, state, onChange, query }: Filter
             </option>
           ))}
         </select>
+        <CardMenu title={title} groups={menu} />
       </fieldset>
     );
   }
@@ -284,7 +662,7 @@ function SelectionControl({ ir, workbook, zone, state, onChange, query }: Filter
   const term = search.trim().toLowerCase();
   const listed = searchable && term ? domain.filter((v) => label(v).toLowerCase().includes(term)) : domain;
   return (
-    <fieldset className="control" data-control={control} ref={fieldRef}>
+    <fieldset className="control" data-control={shownAs} ref={fieldRef}>
       <legend>{title}</legend>
       {dropdown && (
         <button type="button" className="dropdown" onClick={() => setOpen(!open)} aria-expanded={open} ref={buttonRef}>
@@ -360,6 +738,7 @@ function SelectionControl({ ir, workbook, zone, state, onChange, query }: Filter
           )}
         </div>
       )}
+      <CardMenu title={title} groups={menu} />
     </fieldset>
   );
 }

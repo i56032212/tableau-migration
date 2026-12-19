@@ -1734,6 +1734,12 @@
           "title": "Show Exclude",
           "type": "boolean"
         },
+        "menu_exclude": {
+          "default": true,
+          "description": "篩選卡的選單上有「包含值／排除值」（Tableau 的「顯示包含／排除」，預設顯示）：檢視者可以把勾選的值改成排除；作者關掉時（show-exclude='false'）為 False",
+          "title": "Menu Exclude",
+          "type": "boolean"
+        },
         "show_apply": {
           "default": false,
           "description": "顯示套用按鈕：勾選之後按「套用」才篩選（多選的清單）",

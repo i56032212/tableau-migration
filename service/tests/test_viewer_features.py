@@ -838,10 +838,11 @@ def test_condition_filters_render(server: str) -> None:
         assert rows["ws_recent_sales_by_category"] == 3
         assert rows["ws_top_sub_categories"] == 3
         assert rows["ws_son_customers_by_region"] >= 1
-        relative = page.locator("[data-zone='z14'] .fixed-filter").inner_text()
+        # 相對日期與萬用字元比對的控制項顯示目前的設定（檢視者可以改，見 test_filter_cards_the_viewer_can_change）
+        relative = page.locator("[data-zone='z14'] button.dropdown .summary").inner_text()
         assert relative == "最近 3 個月"
-        condition = page.locator("[data-zone='z15'] .fixed-filter").inner_text()
-        assert "CONTAINS" in condition
+        assert page.locator("[data-zone='z15'] .wildcard input").input_value() == "son"
+        assert page.locator(".fixed-filter").count() == 0
         # Top N 篩選的控制項：勾選 Phones 改變排名前的選取（存檔時排除 Phones），仍取前 3 名
         before = next(d for w, _, d in renders.items if w == "ws_top_sub_categories")
         assert "Phones" not in [row[0] for row in before["table"]["raw"]]
@@ -857,6 +858,366 @@ def test_condition_filters_render(server: str) -> None:
         assert data["rows"] == 3
         assert "Phones" in [row[0] for row in data["table"]["raw"]]
         check_numbers(ir, "ws_top_sub_categories", body, data, approx=True)
+        assert errors == []
+        browser.close()
+
+
+def test_filter_cards_the_viewer_can_change(server: str) -> None:
+    """B8、B9、B11：檢視者改相對日期的期間、在萬用字元比對的控制項輸入文字，並從篩選卡的選單切換顯示的值、
+    包含或排除。送出的狀態只有結構化的值；畫面上的數字與以同樣狀態直接查詢的相同。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    ir = load_ir(FEATURES / "golden.ir.json")
+    board = next(d for d in ir.dashboards if d.name == "篩選條件")
+    renders = Renders()
+    domains: list[dict[str, Any]] = []
+
+    def changed(page: Any, worksheet: str, act: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        start = len(renders.items)
+        act()
+        renders.wait_for(page, {worksheet}, start)
+        page.wait_for_timeout(300)
+        return next((b, d) for w, b, d in reversed(renders.items[start:]) if w == worksheet)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1300, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("response", renders)
+        page.on(
+            "request",
+            lambda r: domains.append(r.post_data_json or {}) if r.url.endswith("/domain") else None,
+        )
+        page.goto(f"{server}/w/superstore_features/d/{board.id}")
+        page.wait_for_function(
+            "document.querySelectorAll('.worksheet[data-loading=\"false\"]').length === 4"
+        )
+        page.wait_for_timeout(300)
+
+        # 相對日期：展開、把期間改成年，再選「今年至今」。檢視器不送基準日，服務用 cases.yaml 的 today
+        recent = "ws_recent_sales_by_category"
+        today = {"today": "2024-12-31"}
+        date = page.locator("[data-zone='z14']")
+        date.locator("button.dropdown").click()
+        popup = date.get_by_role("dialog")
+        expect(popup.get_by_role("button", name="月", exact=True)).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        expect(popup.get_by_label("最近", exact=False).first).to_be_checked()
+        body, data = changed(page, recent, popup.get_by_role("button", name="年", exact=True).click)
+        assert body["filters"]["f_order_date"]["relative"] == {
+            "period": "year",
+            "first": -2,
+            "last": 0,
+            "include_future": True,
+        }
+        expect(date.locator("button.dropdown .summary")).to_have_text("最近 3 年")
+        body, data = changed(page, recent, popup.get_by_label("今年至今").check)
+        assert body["filters"]["f_order_date"]["relative"] == {
+            "period": "year",
+            "first": 0,
+            "last": 0,
+            "include_future": False,
+        }
+        expect(date.locator("button.dropdown .summary")).to_have_text("今年至今")
+        check_numbers(ir, recent, {**body, **today}, data, approx=True)
+        # 最近 N 個期間：改數字就套用
+        body, data = changed(page, recent, lambda: popup.get_by_label("最近幾年").fill("2"))
+        assert body["filters"]["f_order_date"]["relative"]["first"] == -1
+        expect(popup.get_by_label("最近", exact=False).first).to_be_checked()
+        check_numbers(ir, recent, {**body, **today}, data, approx=True)
+        page.keyboard.press("Escape")
+        expect(popup).to_have_count(0)
+
+        # 萬用字元比對：輸入文字按 Enter；結尾的 * 是「開頭為」
+        son = "ws_son_customers_by_region"
+        name = page.locator("[data-zone='z15']")
+        box = name.locator(".wildcard input")
+
+        def type_text(text: str) -> None:
+            box.fill(text)
+            box.press("Enter")
+
+        body, data = changed(page, son, lambda: type_text("aa*"))
+        assert body["filters"]["f_customer_name"] == {
+            "pattern": {"match": "starts", "text": "aa", "exclude": False}
+        }
+        expect(box).to_have_value("aa")
+        expect(name.locator("fieldset")).to_have_attribute("data-match", "starts")
+        check_numbers(ir, son, body, data, approx=True)
+        starts = sum(float(row[1]) for row in data["table"]["raw"])
+        # 篩選卡的選單：比對方式改成包含、再改成排除
+        name.hover()
+        name.get_by_role("button", name="Customer Name 的選單").click()
+        menu = name.get_by_role("menu")
+        expect(menu.get_by_role("menuitemradio", name="開頭為")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        body, data = changed(page, son, menu.get_by_role("menuitemradio", name="包含").first.click)
+        assert body["filters"]["f_customer_name"]["pattern"]["match"] == "contains"
+        assert sum(float(row[1]) for row in data["table"]["raw"]) > starts
+        expect(menu).to_have_count(0)
+        name.get_by_role("button", name="Customer Name 的選單").click()
+        body, data = changed(
+            page, son, name.get_by_role("menuitemradio", name="排除符合的值").click
+        )
+        assert body["filters"]["f_customer_name"]["pattern"] == {
+            "match": "contains",
+            "text": "aa",
+            "exclude": True,
+        }
+        check_numbers(ir, son, body, data, approx=True)
+        # 清除：所有的值
+        body, data = changed(
+            page, son, name.get_by_role("button", name="清除 Customer Name 的文字").click
+        )
+        assert body["filters"]["f_customer_name"]["pattern"]["text"] == ""
+        expect(box).to_have_value("")
+        check_numbers(ir, son, body, data, approx=True)
+
+        # 一般的篩選卡的選單：只顯示相關的值（重新取可選的值）、排除值（勾選的改成排除）
+        top = "ws_top_sub_categories"
+        sub = page.locator("[data-zone='z17']")
+        sub.hover()
+        sub.get_by_role("button", name="Sub-Category 的選單").click()
+        expect(sub.get_by_role("menuitemradio", name="資料庫中的所有值")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        asked = len(domains)
+        sub.get_by_role("menuitemradio", name="只顯示相關的值").click()
+        page.wait_for_timeout(500)
+        assert [d.get("scope") for d in domains[asked:]] == ["relevant"]
+        sub.get_by_role("button", name="Sub-Category 的選單").click()
+        expect(sub.get_by_role("menuitemradio", name="只顯示相關的值")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        expect(sub.get_by_role("menuitemradio", name="包含值")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        before = next(d for w, _, d in reversed(renders.items) if w == top)
+        body, data = changed(page, top, sub.get_by_role("menuitemradio", name="排除值").click)
+        assert body["filters"]["f_sub_category"]["mode"] == "exclude"
+        assert body["filters"]["f_sub_category"]["values"], "原本勾選的值改成排除"
+        assert data["table"]["raw"] != before["table"]["raw"]
+        check_numbers(ir, top, body, data, approx=True)
+        expect(sub.locator("button.dropdown .summary")).to_contain_text("排除：")
+        assert errors == []
+        browser.close()
+
+
+SORTED_JS = """() => [...document.querySelectorAll('.sort-button')].map((b) =>
+  [b.dataset.sort, b.dataset.sortText, b.dataset.order ?? null])"""
+
+
+# 被上面一層固定區塊（.frozen，z-index 較大的）蓋住的排序圖示：應該沒有
+COVERED_JS = """() => [...document.querySelectorAll('.sort-button')].filter((b) => {
+  const r = b.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const layers = [...document.querySelectorAll('.frozen')].filter((f) => {
+    const q = f.getBoundingClientRect();
+    return x >= q.left && x <= q.right && y >= q.top && y <= q.bottom;
+  });
+  if (layers.length === 0) return false;
+  layers.sort((a, c) => Number(c.style.zIndex || 0) - Number(a.style.zIndex || 0));
+  return b.parentElement !== layers[0];
+}).map((b) => b.getAttribute('aria-label'))"""
+
+
+def test_sort_icons_on_axes_and_field_labels(server: str) -> None:
+    """B27：滑到圖上時座標軸的標題旁出現排序圖示——點一下以這個量值由大到小排序最內層的維度（各 Category 之內
+    各自排序），再點由小到大，第三下清除；欄位標籤旁的圖示依字母順序排序。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    sheet = "ws_sub_category_sales"
+    renders = Renders()
+
+    def click(page: Any, kind: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        start = len(renders.items)
+        page.locator(".chart").hover()
+        page.locator(f".sort-button[data-sort='{kind}']").first.click()
+        renders.wait_for(page, {sheet}, start)
+        page.wait_for_function("document.querySelector('.chart').dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+        return next((b, d) for w, b, d in reversed(renders.items[start:]) if w == sheet)
+
+    def groups(data: dict[str, Any]) -> dict[str, list[float]]:
+        keys = data["table"]["keys"]
+        category, sales = keys.index("f_category"), keys.index("sum(f_sales)")
+        found: dict[str, list[float]] = {}
+        for row in data["table"]["raw"]:
+            found.setdefault(row[category], []).append(float(row[sales]))
+        return found
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1300, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("response", renders)
+        page.goto(f"{server}/w/superstore_features/s/{sheet}")
+        page.wait_for_function("document.querySelector('.chart')?.dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+        assert page.evaluate(SORTED_JS) == [["measure", "Sales", None]]
+        button = page.locator(".sort-button[data-sort='measure']")
+        # 滑鼠不在圖上時不顯示
+        page.mouse.move(5, 5)
+        expect(button).to_have_css("opacity", "0")
+        page.locator(".chart").hover()
+        expect(button).to_have_css("opacity", "1")
+        # 圖示在「Sales」的右邊
+        title = page.locator(
+            ".chart > svg g.role-axis-title text, .chart > .frozen-host > svg g.role-axis-title text"
+        )
+        box, anchor = button.bounding_box(), title.first.bounding_box()
+        assert box is not None and anchor is not None
+        assert 0 <= box["x"] - (anchor["x"] + anchor["width"]) < 12
+        assert abs((box["y"] + box["height"] / 2) - (anchor["y"] + anchor["height"] / 2)) < 6
+
+        body, data = click(page, "measure")
+        assert body["sorts"] == [{"field": "f_sub_category", "by": "sum(f_sales)", "order": "desc"}]
+        found = groups(data)
+        assert list(found) == ["Furniture", "Office Supplies", "Technology"]
+        assert all(v == sorted(v, reverse=True) and len(v) > 1 for v in found.values())
+        assert page.evaluate(SORTED_JS) == [["measure", "Sales", "desc"]]
+        # 正在排序的圖示一直顯示
+        page.mouse.move(5, 5)
+        expect(button).to_have_css("opacity", "1")
+        expect(button).to_have_attribute(
+            "aria-label", "依「Sales」排序 Sub-Category（目前由大到小）"
+        )
+
+        body, data = click(page, "measure")
+        assert body["sorts"][0]["order"] == "asc"
+        assert all(v == sorted(v) for v in groups(data).values())
+        body, data = click(page, "measure")
+        assert body["sorts"] == [{"field": "f_sub_category", "by": "sum(f_sales)", "order": None}]
+        assert page.evaluate(SORTED_JS) == [["measure", "Sales", None]]
+        # 工具列的「復原」回到上一步的排序
+        start = len(renders.items)
+        page.get_by_role("button", name="復原").click()
+        renders.wait_for(page, {sheet}, start)
+        assert renders.items[-1][1]["sorts"][0]["order"] == "asc"
+
+        # 欄位標籤：依字母順序（單一維度的長條圖，座標軸的標題就是欄位標籤）
+        sheet = "ws_sales_by_segment"
+        page.goto(f"{server}/w/superstore_features/s/{sheet}")
+        page.wait_for_function("document.querySelector('.chart')?.dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+        assert sorted(page.evaluate(SORTED_JS)) == [
+            ["alphabetic", "Segment", None],
+            ["measure", "Sales", None],
+        ]
+        # 與量值的圖示相同：第一下遞減（Z 到 A），第二下遞增，第三下清除
+        body, data = click(page, "alphabetic")
+        assert body["sorts"] == [{"field": "f_segment", "by": None, "order": "desc"}]
+        names = [row[data["table"]["keys"].index("f_segment")] for row in data["table"]["raw"]]
+        assert names == sorted(names, reverse=True) and len(names) > 1
+        assert ["alphabetic", "Segment", "desc"] in page.evaluate(SORTED_JS)
+        body, data = click(page, "alphabetic")
+        assert body["sorts"] == [{"field": "f_segment", "by": None, "order": "asc"}]
+        body, data = click(page, "alphabetic")
+        assert body["sorts"] == [{"field": "f_segment", "by": None, "order": None}]
+
+        # Measure Names 在欄上：每個量值的標題旁各有圖示，排序列上的維度；圖示放在蓋住它的那一層固定區塊裡
+        sheet = "ws_segment_kpis"
+        page.goto(f"{server}/w/superstore_features/s/{sheet}")
+        page.wait_for_function("document.querySelector('.chart')?.dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+        assert {(kind, text) for kind, text, _ in page.evaluate(SORTED_JS)} == {
+            ("alphabetic", "Segment"),
+            ("measure", "Sales"),
+            ("measure", "Profit"),
+            ("measure", "訂單數"),
+            ("measure", "利潤率"),
+        }
+        assert page.evaluate(COVERED_JS) == []
+        profit = page.locator(".sort-button[data-sort-text='Profit']")
+        for order, reverse in (("desc", True), ("asc", False)):
+            start = len(renders.items)
+            page.locator(".chart").hover()
+            profit.click()
+            renders.wait_for(page, {sheet}, start)
+            page.wait_for_function("document.querySelector('.chart').dataset.drawn === 'true'")
+            page.wait_for_timeout(300)
+            body, data = next((b, d) for w, b, d in reversed(renders.items[start:]) if w == sheet)
+            assert body["sorts"] == [{"field": "f_segment", "by": "sum(f_profit)", "order": order}]
+            keys = data["table"]["keys"]
+            values = [float(r[keys.index("sum(f_profit)")]) for r in data["table"]["raw"]]
+            assert values == sorted(values, reverse=reverse) and len(values) == 3
+            expect(profit).to_have_attribute("data-order", order)
+        assert page.evaluate(COVERED_JS) == []
+        assert errors == []
+        browser.close()
+
+
+def test_legend_highlights_marks(server: str) -> None:
+    """B26：點圖例的項目，這個值的標記醒目、其餘淡化（不重新查詢）；再點一次取消。工作表上的圖例與 dashboard
+    上的圖例區塊都可以。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    sheet = "ws_sales_by_region"
+    renders = Renders()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1500, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("response", renders)
+        page.goto(f"{server}/w/superstore_demo/s/{sheet}")
+        page.wait_for_function("document.querySelector('.chart')?.dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+        assert lit(page, sheet) is None
+        queries = len(renders.items)
+        label = page.locator(
+            ".chart > svg g.role-legend-label text, .chart > .frozen-host > svg g.role-legend-label text"
+        )
+        label.filter(has_text="Technology").click()
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks and all("Category: Technology" in m for m in marks)
+        assert any("Category: Furniture" in m for m in opacities(page, sheet))
+        label.filter(has_text="Furniture").click()
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks and all("Category: Furniture" in m for m in marks)
+        label.filter(has_text="Furniture").click()
+        page.wait_for_timeout(500)
+        assert lit(page, sheet) is None
+        assert len(renders.items) == queries, "醒目提示不重新查詢"
+
+        # dashboard 上的圖例區塊
+        page.goto(f"{server}/w/superstore_demo/d/db_ee909b0c")
+        page.wait_for_function(
+            "document.querySelectorAll('.worksheet[data-loading=\"false\"]').length === 4"
+        )
+        page.wait_for_timeout(500)
+        item = page.locator(".legend-item", has_text="Technology")
+        expect(item).to_have_attribute("aria-pressed", "false")
+        item.click()
+        expect(item).to_have_attribute("aria-pressed", "true")
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks and all("Category: Technology" in m for m in marks)
+        # 按住 Ctrl 加選、再點一次移除
+        other = page.locator(".legend-item", has_text="Furniture")
+        other.click(modifiers=["Control"])
+        expect(other).to_have_attribute("aria-pressed", "true")
+        expect(item).to_have_attribute("aria-pressed", "true")
+        other.click(modifiers=["Control"])
+        expect(other).to_have_attribute("aria-pressed", "false")
+        expect(item).to_have_attribute("aria-pressed", "true")
+        page.wait_for_timeout(300)
+        marks = lit(page, sheet)
+        assert marks and all("Category: Technology" in m for m in marks)
+        # 點圖上的空白處：清除圖例的醒目提示
+        chart = page.locator(f".worksheet[data-worksheet='{sheet}'] .chart > svg").first
+        size = chart.bounding_box()
+        assert size is not None
+        chart.click(position={"x": size["width"] - 3, "y": size["height"] - 3})
+        expect(item).to_have_attribute("aria-pressed", "false")
+        page.wait_for_timeout(500)
+        assert lit(page, sheet) is None
         assert errors == []
         browser.close()
 

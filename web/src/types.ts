@@ -100,6 +100,8 @@ export interface FieldFilter {
   period?: "year" | "quarter" | "month" | "week" | "day";
   first?: number;
   last?: number;
+  /** 相對日期：false 時只保留到基準日（年初至今） */
+  include_future?: boolean;
   anchor?: string | null;
 }
 
@@ -259,6 +261,8 @@ export interface ControlOptions {
   show_all?: boolean;
   show_search?: boolean;
   show_exclude?: boolean;
+  /** 篩選卡的選單上有「包含值／排除值」（預設有；作者關掉「顯示包含／排除」時為 false） */
+  menu_exclude?: boolean;
   show_apply?: boolean;
 }
 
@@ -471,8 +475,51 @@ export interface FilterValue {
   values?: Scalar[];
   min?: Scalar;
   max?: Scalar;
+  /** 相對日期篩選的設定（檢視者在控制項上改的） */
+  relative?: RelativeValue;
+  /** 萬用字元比對：比對方式與輸入的文字（條件的公式由查詢服務產生） */
+  pattern?: PatternValue;
   /** 工作表原本的篩選中連續的成員（只用於顯示控制項的勾選，不送給查詢服務） */
   ranges?: MemberRange[];
+}
+
+/** 相對日期：基準日所在期間往前（負數）或往後的 first 到 last 個期間，例如最近 3 個月為 month、-2、0 */
+export interface RelativeValue {
+  period: "year" | "quarter" | "month" | "week" | "day";
+  first: number;
+  last: number;
+  /** false 時只保留到基準日（年初至今） */
+  include_future: boolean;
+}
+
+/** 萬用字元比對（不分大小寫）；text 是空的時不比對 */
+export interface PatternValue {
+  match: "contains" | "starts" | "ends" | "exact";
+  text: string;
+  exclude: boolean;
+}
+
+/** 檢視者在檢視上改的排序：field 是被排序的維度，by 是排序依據的量值的欄位鍵（null 為字母順序），order 為 null 是清除 */
+export interface SortValue {
+  field: string;
+  by: string | null;
+  order: "asc" | "desc" | null;
+}
+
+/** 檢視上可以放排序圖示的地方與目前的排序（tmig.planner.viewsort 的 sort_info） */
+export interface SortInfo {
+  /** 量值的座標軸：key 是量值的欄位鍵，field、label 是被排序的維度 */
+  axes: { key: string; shelf: "rows" | "columns"; field: string; label: string; order: "asc" | "desc" | null }[];
+  /** 離散維度的欄位標籤：依字母順序 */
+  labels: { key: string; shelf: "rows" | "columns"; field: string; label: string; order: "asc" | "desc" | null }[];
+  /** Measure Names 的標題：各量值的欄位鍵（依 Measure Values 卡上的順序）與被排序的維度 */
+  measure_names: {
+    shelf: "rows" | "columns";
+    field: string;
+    label: string;
+    keys: (string | null)[];
+    orders: ("asc" | "desc" | null)[];
+  } | null;
 }
 
 /** 連續的一段成員（含頭尾） */
@@ -511,6 +558,8 @@ export interface QueryState {
   marks?: MarkSelection[];
   /** 在故事點中顯示：查詢服務套用故事點記下的工作表狀態 */
   story?: { story: string; point: string };
+  /** 檢視者在檢視上改的排序 */
+  sorts?: SortValue[];
 }
 
 /** 工具提示的命令按鈕：只保留或排除選取的標記 */
@@ -631,6 +680,8 @@ export interface RenderResponse {
   skipped?: string[];
   /** 階層的切入控制項（依存檔的工作表） */
   drill?: DrillControl[];
+  /** 檢視上可以排序的座標軸、欄位標籤與目前的排序 */
+  sorting?: SortInfo | null;
   /** 工具提示中的工作表 */
   tooltip_sheets?: TooltipSheetInfo[];
   table?: { keys: string[]; headers: string[]; rows: string[][]; raw: string[][]; roles?: string[] };

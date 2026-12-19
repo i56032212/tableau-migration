@@ -73,7 +73,7 @@ export function SheetControls({
             zone={zone}
             state={view.sheetFilters[worksheet.id]}
             onChange={(key, value) => onView({ ...view, sheetFilters: applyFilter(ir, view.sheetFilters, worksheet.id, key, value) })}
-            query={control.relevant || control.options?.context_values ? stateFor(ir, worksheet.id, view) : undefined}
+            query={stateFor(ir, worksheet.id, view)}
           />
         );
       })}

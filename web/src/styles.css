@@ -1020,3 +1020,47 @@ svg.shape-swatch path { fill: #5f6b7a; }
   .page:not(.editing) .story-point { overflow-x: auto; }
   .page:not(.editing) .story-point > .dashboard-wrapper { overflow-x: visible; }
 }
+
+/* 篩選卡的選單（右上角，滑過控制項時出現）、相對日期的選項與萬用字元比對的輸入框 */
+.control { position: relative; }
+/* 選單的按鈕放在標題那一列的右邊：fieldset 裡絕對定位的原點在 legend 之下，所以容器不占高度、按鈕貼著它的上緣
+   往上放（不用 transform：彈出的選單是 position: fixed，祖先有 transform 時位置會跟著跑掉）。沒有標題的篩選卡
+   在右邊留一點位置，按鈕放在內容的右上角，不蓋住下拉的箭頭與清除鈕 */
+.card-menu { position: absolute; top: 0; right: 2px; z-index: 1; width: 0; height: 0; }
+.card-menu-button { position: absolute; right: 0; bottom: 0; border: 0; border-radius: 3px; background: var(--panel); color: var(--muted); font-size: 11px; line-height: 1; padding: 2px 4px; cursor: pointer; opacity: 0; }
+.control-untitled > .control > .card-menu > .card-menu-button { bottom: auto; top: 2px; }
+.control-untitled > .control:has(> .card-menu) { padding-right: 22px; }
+.control:hover .card-menu-button, .card-menu-button:focus-visible, .card-menu[data-open] .card-menu-button { opacity: 1; }
+@media (hover: none) { .card-menu-button { opacity: 1; } }
+.card-popup { position: fixed; z-index: 30; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; min-width: 170px; max-width: 260px; overflow: auto; background: var(--panel); border: 1px solid var(--line); padding: 4px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14); font-family: var(--tableau-font); font-size: 12px; color: var(--ink); }
+.card-menu-group { display: flex; flex-direction: column; }
+.card-menu-group + .card-menu-group { border-top: 1px solid var(--line); margin-top: 2px; padding-top: 2px; }
+.card-menu-group button { display: flex; align-items: center; gap: 4px; border: 0; background: none; font: inherit; color: inherit; text-align: left; padding: 3px 6px; cursor: pointer; }
+.card-menu-group button:hover, .card-menu-group button:focus-visible { background: #eef2f7; }
+.card-menu-group .check { display: inline-block; width: 12px; color: var(--accent); }
+.control .relative-popup { padding: 6px 8px; gap: 4px; }
+.relative-periods { display: flex; gap: 2px; margin-bottom: 2px; }
+.relative-periods button { flex: 1; border: 1px solid var(--line); background: var(--panel); font: inherit; color: inherit; padding: 2px 0; cursor: pointer; }
+.relative-periods button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.control .relative-popup input[type="number"] { width: 56px; min-height: 0; padding: 0 3px; }
+.control .wildcard { display: flex; align-items: center; gap: 2px; }
+.control .wildcard input { flex: 1; min-width: 0; }
+.wildcard-clear { border: 0; background: none; color: var(--muted); font-size: 11px; padding: 0 3px; cursor: pointer; }
+
+/* 檢視上的排序圖示（sortButtons.ts）：疊在圖上，滑鼠在圖上時顯示，正在排序的一直顯示 */
+.chart { position: relative; }
+.sort-button { position: absolute; z-index: 5; display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; padding: 0; border: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); color: var(--muted); cursor: pointer; opacity: 0; }
+.sort-button { flex-direction: column; align-items: flex-start; gap: 2px; box-sizing: border-box; padding: 0 1px; }
+.sort-button i { display: block; height: 2px; width: 8px; background: currentColor; }
+.sort-button[data-order="desc"] i:nth-child(1), .sort-button[data-order="asc"] i:nth-child(3) { width: 10px; }
+.sort-button[data-order="desc"] i:nth-child(2), .sort-button[data-order="asc"] i:nth-child(2) { width: 7px; }
+.sort-button[data-order="desc"] i:nth-child(3), .sort-button[data-order="asc"] i:nth-child(1) { width: 4px; }
+.chart:hover .sort-button, .sort-button:focus-visible, .sort-button[data-order] { opacity: 1; }
+.sort-button:hover, .sort-button[data-order] { color: var(--ink); }
+@media (hover: none) { .sort-button { opacity: 1; } }
+@media print { .sort-button { display: none; } }
+/* 圖例的項目可以點（醒目提示） */
+.chart[data-legend="click"] g.role-legend-label > text, .chart[data-legend="click"] g.role-legend-symbol > path { pointer-events: auto; cursor: pointer; }
+.legend-item[role="button"] { cursor: pointer; }
+.legend-item[aria-pressed="true"] { font-weight: 600; }
+.legend[data-highlighting="true"] .legend-item[aria-pressed="false"] { opacity: 0.45; }

@@ -5,12 +5,14 @@ import { type ColorScale, discreteColor, rampBackground } from "./colorScale";
 import { FilterControl, HighlighterControl, ParameterControl, SetControl } from "./Controls";
 import { cssColor, displaySize, hasZoneBox, layoutDashboard, zoneBoxStyle } from "./layout";
 import { deviceLayout, useDevice, withDeviceLayout } from "./device";
+import { MEASURE_NAMES_KEY } from "./headerDrag";
 import { PageControl, pagesOf } from "./PageControl";
 import { applyPageSetup, loadPageSetup } from "./PageSetup";
 import {
   actionUrl,
   applyHighlights,
   applySetActions,
+  clearLegendHighlight,
   fieldKey,
   highlightsFor,
   nextSelection,
@@ -19,8 +21,11 @@ import {
   keepMarks,
   pendingTitle,
   setDrill,
+  setSort,
   sourceActions,
   stateFor,
+  legendClicked,
+  toggleLegendHighlight,
   tooltipStateFor,
   type ViewState,
 } from "./state";
@@ -201,6 +206,7 @@ export function DashboardView({ workbook, ir, dashboard: base, view, onView, onN
         parameters: applyParameters(selectActions, values, view.parameters),
         sets: applySetActions(ir, selectActions, marks, view.sets ?? {}),
         highlights: applyHighlights(selectActions, worksheet, marks, view.highlights ?? NO_HIGHLIGHTS),
+        legendHighlights: clearLegendHighlight(view, worksheet),
       });
       // 選取時執行的網址動作：載入 dashboard 的網頁物件，或在新分頁開啟（點選的當下開啟，瀏覽器不會擋）
       for (const action of selectActions) {
@@ -492,6 +498,11 @@ function ZoneContent({
           tooltipState={(target, mark) => tooltipStateFor(ir, zone.worksheet!, target, view, mark)}
           onKeep={(mode, marks) => onView(keepMarks(view, zone.worksheet!, mode, marks))}
           pinAbove={sourceActions(ir, zone.worksheet!, dashboard.id, "menu").length > 0}
+          onSort={(sort) => onView(setSort(view, zone.worksheet!, sort))}
+          onLegend={(key, value, additive) => {
+            const next = legendClicked(view, zone.worksheet!, key, value, additive);
+            if (next !== view) onView(next);
+          }}
         />
       );
     case "filter":
@@ -503,7 +514,8 @@ function ZoneContent({
           zone={zone}
           state={view.sheetFilters[zone.worksheet!]}
           onChange={(key, value) => setFilter(zone.worksheet!, key, value)}
-          query={zone.relevant || zone.options?.context_values ? stateFor(ir, zone.worksheet!, view) : undefined}
+          // 檢視者可以在篩選卡的選單改成只顯示相關的值：一律帶著這張工作表目前的狀態
+          query={stateFor(ir, zone.worksheet!, view)}
         />,
       );
     case "parameter": {
@@ -521,7 +533,15 @@ function ZoneContent({
       );
     }
     case "legend":
-      return <Legend workbook={workbook} response={renders[zone.worksheet!]} kind={zone.legend} />;
+      return (
+        <Legend
+          workbook={workbook}
+          response={renders[zone.worksheet!]}
+          kind={zone.legend}
+          active={view.legendHighlights?.[zone.worksheet!]}
+          onPick={(key, value, additive) => onView(toggleLegendHighlight(view, zone.worksheet!, key, value, additive))}
+        />
+      );
     case "page":
       return <PageControl workbook={workbook} worksheet={zone.worksheet!} {...pagesOf(ir, zone.worksheet!)} view={view} onView={onView} />;
     case "set":
@@ -640,7 +660,31 @@ function DashboardButton({
   );
 }
 
-function Legend({ workbook, response, kind }: { workbook: string; response: RenderResponse | undefined; kind: string | null }) {
+/** 圖例的項目（顯示的文字）是哪個欄位的哪個值；Measure Names 的圖例是量值在 Measure Values 卡上的位置。 */
+function legendMember(spec: Record<string, any>, field: string, label: string): { key: string; value: Scalar } | null {
+  const dimensions = (spec.usermeta?.dimensions ?? {}) as Record<string, string>;
+  const row = (spec.data.values as Record<string, unknown>[]).find((r) => String(r[field]) === label);
+  if (!row) return null;
+  if (field === "__mn") return "__mn_i" in row ? { key: MEASURE_NAMES_KEY, value: row.__mn_i as Scalar } : null;
+  const column = field in dimensions ? field : field.endsWith("_label") && field.slice(0, -6) in dimensions ? field.slice(0, -6) : null;
+  return column ? { key: dimensions[column], value: (row[column] ?? null) as Scalar } : null;
+}
+
+function Legend({
+  workbook,
+  response,
+  kind,
+  active,
+  onPick,
+}: {
+  workbook: string;
+  response: RenderResponse | undefined;
+  kind: string | null;
+  /** 這張工作表上圖例正在醒目提示的值：欄位鍵 → 值 */
+  active?: Record<string, Scalar[]>;
+  /** 點了項目：醒目提示這個值的標記（additive：按住 Ctrl／⌘／Shift） */
+  onPick?: (key: string, value: Scalar, additive: boolean) => void;
+}) {
   const spec = response?.spec as Record<string, any> | undefined;
   // 形狀的圖例：各成員的形狀（內建的形狀或自訂的圖片）
   const shapes = spec?.usermeta?.shape_legend as ShapeLegend | undefined;
@@ -689,15 +733,44 @@ function Legend({ workbook, response, kind }: { workbook: string; response: Rend
     const label = String(row[field]);
     if (!values.includes(label)) values.push(label);
   }
+  const members = values.map((v) => (onPick ? legendMember(spec, field, v) : null));
+  const lit = (member: { key: string; value: Scalar } | null) =>
+    member !== null && (active?.[member.key] ?? []).some((x) => JSON.stringify(x) === JSON.stringify(member.value));
   return (
-    <div className="legend">
+    <div className="legend" data-highlighting={members.some(lit) ? "true" : undefined}>
       <div className="legend-title">{color.title}</div>
-      {values.map((v, i) => (
-        <div className="legend-item" key={v}>
-          <span className="swatch" style={{ background: discreteColor(scale, v, i) }} />
-          {v}
-        </div>
-      ))}
+      {values.map((v, i) => {
+        const member = members[i];
+        if (!member || !onPick) {
+          return (
+            <div className="legend-item" key={v}>
+              <span className="swatch" style={{ background: discreteColor(scale, v, i) }} />
+              {v}
+            </div>
+          );
+        }
+        // 點圖例的項目：醒目提示這個值的標記（再點一次取消）
+        const pick = (additive: boolean) => onPick(member.key, member.value, additive);
+        return (
+          <div
+            className="legend-item"
+            key={v}
+            role="button"
+            tabIndex={0}
+            aria-pressed={lit(member)}
+            title="點一下醒目提示這個項目的標記，再點一下取消"
+            onClick={(e) => pick(e.ctrlKey || e.metaKey || e.shiftKey)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              pick(e.ctrlKey || e.metaKey || e.shiftKey);
+            }}
+          >
+            <span className="swatch" style={{ background: discreteColor(scale, v, i) }} />
+            {v}
+          </div>
+        );
+      })}
     </div>
   );
 }

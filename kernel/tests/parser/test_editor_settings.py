@@ -68,7 +68,8 @@ def test_tab_colors(tmp_path: Path) -> None:
 def test_filter_control_customizations(tmp_path: Path) -> None:
     """篩選控制項選單的「自訂」：show-all、show-search、show-exclude、show-apply 與 values='context'
     → ControlOptions；平台沒有的自訂記為略過；都是預設時沒有 options。公開報表中 show-exclude 只看過
-    'false'（.twb 只寫與預設不同的設定，推定 Tableau 預設顯示包含／排除；平台預設不顯示）。"""
+    'false'（.twb 只寫與預設不同的設定，推定 Tableau 預設顯示包含／排除：篩選卡的選單上有「包含值／排除值」，
+    寫了 'false' 的沒有）。"""
     board = f"""
     <dashboard name='Board'>
       <size maxheight='600' maxwidth='800' minheight='600' minwidth='800' sizing-mode='fixed' />
@@ -99,9 +100,9 @@ def test_filter_control_customizations(tmp_path: Path) -> None:
     ir = parse(tmp_path, xml)
     assert reasons(ir) == []
     zones = [z for z in iter_zones(ir.dashboards[0].zones) if z.kind == "filter"]
-    # show-exclude='false'（不顯示包含／排除）與平台的預設相同
+    # show-exclude='false'：作者關掉了篩選卡選單上的「包含值／排除值」（預設有）
     assert [z.options for z in zones] == [
-        None,
+        ControlOptions(menu_exclude=False),
         ControlOptions(show_all=False, show_search=False, context_values=True),
         None,
     ]

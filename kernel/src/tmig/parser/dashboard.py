@@ -642,12 +642,18 @@ def control_options(
 ) -> ControlOptions | None:
     """篩選控制項（dashboard 的區塊或工作表上的 <card type='filter'>）的自訂：顯示「全部」值、搜尋按鈕、
     包含／排除、套用按鈕，與值的範圍「內容中的所有值」（values='context'；relevant 另外記在
-    Zone.relevant、SheetControl.relevant）。都是預設時為 None。平台沒有的自訂記為略過。"""
+    Zone.relevant、SheetControl.relevant）。都是預設時為 None。平台沒有的自訂記為略過。
+
+    show-exclude：'true' 時卡片上有排除的勾選框（show_exclude）；'false' 是作者關掉了選單上的「包含值／排除值」
+    （menu_exclude 為 False；.twb 只寫與預設不同的，公開報表只看過 'false'，推定預設是顯示）。"""
     found: dict[str, bool] = {}
     for name, key in CONTROL_FLAGS.items():
         value = element.get(name)
         if value in ("true", "false"):
             found[key] = value == "true"
+    if element.get("show-exclude") == "false":
+        # 作者關掉了「顯示包含／排除」：篩選卡的選單上沒有「包含值／排除值」
+        found["menu_exclude"] = False
     if element.get("show-apply") == "true":
         found["show_apply"] = True
     if element.get("values") == "context":

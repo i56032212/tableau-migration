@@ -9,8 +9,10 @@ import type {
   MemberAlias,
   Parameter,
   QueryState,
+  RelativeValue,
   Scalar,
   SetValue,
+  SortValue,
   MarkSelection,
 } from "./types";
 
@@ -38,6 +40,10 @@ export interface ViewState {
   kept?: Record<string, MarkSelection[]>;
   /** 目前的故事點：記下了狀態（排序、欄列架、註解、座標軸等）的工作表查詢時由查詢服務套用 */
   story?: { story: string; point: string; sheets: string[] };
+  /** 檢視者在檢視上改的排序（座標軸、標題與欄位標籤上的排序圖示）：工作表 id → 各維度的排序 */
+  sorts?: Record<string, SortValue[]>;
+  /** 點圖例的項目醒目提示：工作表 id → 欄位鍵 → 醒目提示的值（選取標記或點空白處時清除） */
+  legendHighlights?: Record<string, Record<string, Scalar[]>>;
 }
 
 /** 檢視器自己的網址選項（篩選組合、裝置版面）：不是欄位的篩選；與 tmig.verify.cases.URL_OPTIONS 相同。 */
@@ -106,6 +112,7 @@ export function currentFilter(
   const original = findFilter(ir, worksheet, key);
   if (!original) return { mode: "all", values: [] };
   if (original.kind === "range") return { min: original.min ?? null, max: original.max ?? null };
+  if (original.kind === "relative_date") return { relative: relativeOf(original) };
   const value: FilterValue = { mode: original.mode ?? "all", values: original.values ?? [] };
   if (original.ranges?.length) value.ranges = original.ranges;
   return value;
@@ -141,6 +148,8 @@ export function stateFor(ir: IR, worksheet: string, view: ViewState): QueryState
   const kept = view.kept?.[worksheet];
   if (kept && kept.length > 0) state.marks = kept;
   if (view.story?.sheets.includes(worksheet)) state.story = { story: view.story.story, point: view.story.point };
+  const sorts = view.sorts?.[worksheet];
+  if (sorts && sorts.length > 0) state.sorts = sorts;
   // 集合動作：只帶這張工作表的資料源中的集合（其他資料源的集合不影響它）
   const sheet = ir.worksheets.find((w) => w.id === worksheet);
   const fields = new Set(ir.datasources.find((d) => d.id === sheet?.datasource)?.fields.map((f) => f.id) ?? []);
@@ -220,7 +229,7 @@ export function applySetActions(
   return next;
 }
 
-const PERIODS: Record<string, [string, string, string, string]> = {
+export const PERIODS: Record<string, [string, string, string, string]> = {
   // 單位、本期、上一期、下一期
   year: ["年", "今年", "去年", "明年"],
   quarter: ["季", "本季", "上一季", "下一季"],
@@ -229,13 +238,59 @@ const PERIODS: Record<string, [string, string, string, string]> = {
   day: ["天", "今天", "昨天", "明天"],
 };
 
+/** 工作表上的相對日期篩選 → 控制項的值。 */
+export function relativeOf(filter: FieldFilter): RelativeValue {
+  return {
+    period: filter.period ?? "day",
+    first: filter.first ?? 0,
+    last: filter.last ?? 0,
+    include_future: filter.include_future !== false,
+  };
+}
+
+/** 檢視上的排序圖示點了之後的排序：由大到小 → 由小到大 → 清除（Tableau 的順序）。 */
+export function nextOrder(order: "asc" | "desc" | null): "asc" | "desc" | null {
+  return order === null ? "desc" : order === "desc" ? "asc" : null;
+}
+
+/** 檢視者改了一個維度的排序：取代這張工作表上同一個維度之前改的。 */
+export function setSort(view: ViewState, worksheet: string, sort: SortValue): ViewState {
+  const others = (view.sorts?.[worksheet] ?? []).filter((s) => s.field !== sort.field);
+  return { ...view, sorts: { ...view.sorts, [worksheet]: [...others, sort] } };
+}
+
+/**
+ * 點圖例的項目：醒目提示這個值的標記（其餘淡化），再點一次取消；按住 Ctrl／⌘／Shift 時加入或移除。
+ * 一張工作表同時只有一個圖例在醒目提示（點另一個圖例時換成它）。
+ */
+export function toggleLegendHighlight(view: ViewState, worksheet: string, key: string, value: Scalar, additive: boolean): ViewState {
+  const current = view.legendHighlights?.[worksheet]?.[key] ?? [];
+  const same = (v: Scalar) => JSON.stringify(v) === JSON.stringify(value);
+  const has = current.some(same);
+  const next = additive ? (has ? current.filter((v) => !same(v)) : [...current, value]) : has && current.length === 1 ? [] : [value];
+  return { ...view, legendHighlights: { ...view.legendHighlights, [worksheet]: next.length > 0 ? { [key]: next } : {} } };
+}
+
+/** 檢視上的點選：點圖例的項目（key 是欄位鍵）切換醒目提示，點空白處（key 是 null）取消。沒有改變時回傳原來的 view。 */
+export function legendClicked(view: ViewState, worksheet: string, key: string | null, value: Scalar, additive: boolean): ViewState {
+  if (key !== null) return toggleLegendHighlight(view, worksheet, key, value, additive);
+  const cleared = clearLegendHighlight(view, worksheet);
+  return cleared === view.legendHighlights ? view : { ...view, legendHighlights: cleared };
+}
+
+/** 選取標記或點空白處：清除這張工作表上圖例的醒目提示。 */
+export function clearLegendHighlight(view: ViewState, worksheet: string): ViewState["legendHighlights"] {
+  const current = view.legendHighlights?.[worksheet];
+  return current && Object.keys(current).length > 0 ? { ...view.legendHighlights, [worksheet]: {} } : view.legendHighlights;
+}
+
 /** 相對日期篩選的說明，例如「最近 3 個月」。 */
-export function describeRelative(filter: FieldFilter): string {
+export function describeRelative(filter: Pick<FieldFilter, "period" | "first" | "last" | "include_future">): string {
   const [unit, current, previous, next] = PERIODS[filter.period ?? "day"] ?? PERIODS.day;
   const first = filter.first ?? 0;
   const last = filter.last ?? 0;
   if (first === last) {
-    if (first === 0) return current;
+    if (first === 0) return filter.include_future === false && filter.period !== "day" ? `${current}至今` : current;
     if (first === -1) return previous;
     if (first === 1) return next;
     return first < 0 ? `${-first} ${unit}前` : `${first} ${unit}後`;
@@ -408,8 +463,10 @@ export function highlightsFor(ir: IR, worksheet: string, view: ViewState): Mark[
       if (Object.keys(mapped).length > 0) result.push(mapped);
     }
   }
-  for (const [key, values] of Object.entries(view.highlighters?.[worksheet] ?? {})) {
-    for (const value of values) result.push({ [key]: value });
+  for (const source of [view.highlighters?.[worksheet], view.legendHighlights?.[worksheet]]) {
+    for (const [key, values] of Object.entries(source ?? {})) {
+      for (const value of values) result.push({ [key]: value });
+    }
   }
   return result.length > 0 ? result : null;
 }

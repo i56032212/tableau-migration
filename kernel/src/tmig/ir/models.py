@@ -2200,6 +2200,11 @@ class ControlOptions(IRModel):
     show_exclude: bool = Field(
         default=False, description="顯示包含／排除的切換：排除時勾選的是要排除的值"
     )
+    menu_exclude: bool = Field(
+        default=True,
+        description="篩選卡的選單上有「包含值／排除值」（Tableau 的「顯示包含／排除」，預設顯示）：檢視者可以把"
+        "勾選的值改成排除；作者關掉時（show-exclude='false'）為 False",
+    )
     show_apply: bool = Field(
         default=False, description="顯示套用按鈕：勾選之後按「套用」才篩選（多選的清單）"
     )

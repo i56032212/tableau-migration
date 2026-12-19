@@ -72,6 +72,7 @@ from tmig.planner.state import (
     with_page_history,
     with_viewport,
 )
+from tmig.planner.viewsort import sort_info, with_sorts
 from tmig.render.aliases import alias_key, member_aliases
 from tmig.render.datasource import datasource_summary
 from tmig.render.format import accept_language, display_locale, fiscal_label
@@ -398,6 +399,13 @@ def story_ir(ir: IR, worksheet: str, state: QueryState) -> IR:
         return apply_story(ir, worksheet, state.story)
     except StoryStateError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+def view_ir(ir: IR, worksheet: str, state: QueryState) -> IR:
+    """檢視者看到的工作表：故事點記下的狀態、階層的切入，再套用檢視者在檢視上改的排序（state.sorts，見
+    tmig.planner.viewsort；排序的可能是切入後才在架上的維度，所以在切入之後）。"""
+    drilled = apply_drill(story_ir(ir, worksheet, state), worksheet, state.drill)
+    return with_sorts(drilled, worksheet, state.sorts)
 
 
 def viz_tooltips(ir: IR, sheet: Worksheet, grant: Grant) -> list[dict[str, Any]]:
@@ -1132,7 +1140,10 @@ def create_app(
         # 階層的切入：以切入後的欄、列架查詢與繪製；切入的控制項依存檔的工作表
         drill = drill_info(ir, target, state.drill) if target is not None else []
         tooltip_sheets = viz_tooltips(ir, target, grant) if target is not None else []
-        ir = apply_drill(ir, ws, state.drill)
+        ir = with_sorts(apply_drill(ir, ws, state.drill), ws, state.sorts)
+        # 檢視上的排序圖示：切入之後的欄、列架上可以排序的座標軸與欄位標籤，以及目前的排序
+        drilled = next((w for w in ir.worksheets if w.id == ws), None)
+        sorting = sort_info(ir, drilled) if drilled is not None else None
         # 地圖平移、縮放後的顯示範圍（只影響繪製）
         ir = with_viewport(ir, ws, state.viewport)
         if target is not None and target.pages is not None and target.page_history is not None:
@@ -1367,6 +1378,7 @@ def create_app(
             "applied": query.state.applied,
             "skipped": query.state.skipped,
             "drill": drill,
+            "sorting": sorting,
             "tooltip_sheets": tooltip_sheets,
             # 叢集與預測的模型摘要（編輯器的「描述叢集」「描述預測」）；趨勢線的在 spec.usermeta.trends
             "describe": _plain(query.analytics.details) if query.analytics is not None else {},
@@ -1406,7 +1418,7 @@ def create_app(
         state = state or QueryState()
         if state.today is None:
             state = state.model_copy(update={"today": as_of(loaded.directory)})
-        ir = apply_drill(story_ir(loaded.ir, ws, state), ws, state.drill)
+        ir = view_ir(loaded.ir, ws, state)
         try:
             query = underlying_query(worksheet_sql(ir, ws, state, user), limit + 1)
         except StateError as exc:

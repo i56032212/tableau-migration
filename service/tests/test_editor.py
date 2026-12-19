@@ -2104,6 +2104,7 @@ def test_filter_tabs_control_options_missing_values_and_table_layout(client: Tes
         "show_all": False,
         "show_search": True,
         "show_exclude": False,
+        "menu_exclude": True,
         "show_apply": True,
     }
     domain = "/api/workbooks/demo/fields/f_sub_category/domain"

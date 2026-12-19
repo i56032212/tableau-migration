@@ -16,16 +16,22 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from tmig.formula.ast import Binary, Call, FieldRef, LiteralNode, Node, Unary
+from tmig.formula.unparse import to_formula
 from tmig.ir.models import (
     IR,
     CategoricalFilter,
+    ConditionFilter,
+    DataField,
     DateDerivation,
     FieldUse,
     Filter,
     MapViewport,
     RangeFilter,
+    RelativeDateFilter,
+    RelativePeriod,
     Scalar,
     TopNFilter,
     TupleFilter,
@@ -42,8 +48,38 @@ class StateError(ValueError):
     pass
 
 
+class RelativeValue(BaseModel):
+    """相對日期篩選的設定（檢視者在控制項上改的）：意義與 RelativeDateFilter 的同名欄位相同，例如最近 3 個月是
+    period=month、first=-2、last=0；本月至今是 first=last=0、include_future=False。基準日不變。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    period: RelativePeriod
+    first: int = Field(ge=-9999, le=9999)
+    last: int = Field(ge=-9999, le=9999)
+    include_future: bool = True
+
+    @model_validator(mode="after")
+    def _check(self) -> RelativeValue:
+        if self.first > self.last:
+            raise ValueError("first 不能大於 last")
+        return self
+
+
+class PatternValue(BaseModel):
+    """萬用字元比對（檢視者在控制項上輸入的文字）：不分大小寫。只給比對方式與文字，條件的公式由
+    wildcard_condition 產生——狀態不接受公式。text 是空的時不比對（所有的值）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    match: Literal["contains", "starts", "ends", "exact"] = "contains"
+    text: str = Field(default="", max_length=500)
+    exclude: bool = Field(default=False, description="排除符合的值（Null 留下）")
+
+
 class FilterValue(BaseModel):
-    """一個欄位的篩選狀態：類別篩選給 mode 與 values，範圍篩選給 min、max。"""
+    """一個欄位的篩選狀態：類別篩選給 mode 與 values，範圍篩選給 min、max；相對日期給 relative，
+    萬用字元比對給 pattern（這兩種只給其一，其他欄位不看）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -52,10 +88,23 @@ class FilterValue(BaseModel):
     min: Scalar = None
     max: Scalar = None
     include_null: bool | None = None
+    relative: RelativeValue | None = None
+    pattern: PatternValue | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> FilterValue:
+        if self.relative is not None and self.pattern is not None:
+            raise ValueError("relative 與 pattern 只能給其中一個")
+        return self
 
     @property
     def is_range(self) -> bool:
-        return self.mode is None and (self.min is not None or self.max is not None)
+        return (
+            self.relative is None
+            and self.pattern is None
+            and self.mode is None
+            and (self.min is not None or self.max is not None)
+        )
 
 
 class SetValue(BaseModel):
@@ -96,6 +145,22 @@ class MarkSelection(BaseModel):
     mode: Literal["keep", "exclude"]
     marks: list[dict[str, Scalar]] = Field(
         min_length=1, max_length=10000, description="選取的標記：這張工作表的欄位鍵 → 值"
+    )
+
+
+class SortValue(BaseModel):
+    """檢視者在檢視上改的排序（座標軸、標題與欄位標籤上的排序圖示，見 tmig.planner.viewsort）：取代工作表上
+    這個維度原本的排序。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1, description="被排序的維度：工作表欄、列架上離散維度的欄位 id")
+    by: str | None = Field(
+        default=None,
+        description="排序依據的量值的欄位鍵（工作表上有的量值，例如 sum(f_sales)）；None 為依字母順序",
+    )
+    order: Literal["asc", "desc"] | None = Field(
+        default="desc", description="None 為清除排序（這個維度回到資料源的順序）"
     )
 
 
@@ -145,6 +210,11 @@ class QueryState(BaseModel):
     story: StoryRef | None = Field(
         default=None,
         description="在故事點中顯示（見 StoryRef）：查詢與繪圖套用故事點記下的工作表狀態",
+    )
+    sorts: list[SortValue] = Field(
+        default_factory=list,
+        max_length=50,
+        description="檢視者改的排序（見 SortValue）：取代工作表上同一個維度的排序",
     )
 
 
@@ -205,7 +275,8 @@ def apply_state(ir: IR, worksheet: Worksheet, state: QueryState) -> EffectiveSta
     （見 tmig.planner.identity）。
     """
     datasource = next(ds for ds in ir.datasources if ds.id == worksheet.datasource)
-    field_ids = {f.id for f in datasource.fields}
+    fields = {f.id: f for f in datasource.fields}
+    field_ids = set(fields)
     protected = protected_fields(ir, datasource)
     params = {p.id: p.value for p in ir.parameters}
     for param_id, value in state.parameters.items():
@@ -252,9 +323,9 @@ def apply_state(ir: IR, worksheet: Worksheet, state: QueryState) -> EffectiveSta
             None,
         )
         if index is not None:
-            filters[index] = _replace(filters[index], value)
+            filters[index] = _replace(filters[index], value, fields[use.field])
             continue
-        filters.append(_new_filter(f"state_{n}", use, value))
+        filters.append(_new_filter(f"state_{n}", use, value, field=fields[use.field]))
     return EffectiveState(
         filters=filters, parameters=params, applied=applied, skipped=skipped, today=state.today
     )
@@ -380,8 +451,97 @@ def _with_selection(flt: Filter, state: QueryState) -> Filter:
     )
 
 
-def _replace(existing: Filter, value: FilterValue) -> Filter:
+def wildcard_condition(field: DataField, pattern: PatternValue) -> str:
+    """萬用字元比對的條件公式（與篩選對話框「萬用字元」頁寫的相同）：不分大小寫；排除時 Null 也留下。"""
+    name = field.name
+    inner = name[1:-1].replace("]]", "]") if name.startswith("[") and name.endswith("]") else name
+    ref: Node = FieldRef(0, (inner,))
+    value: Node = Call(0, "LOWER", (ref,))
+    text: Node = Call(0, "LOWER", (LiteralNode(0, "string", pattern.text),))
+    functions = {"contains": "CONTAINS", "starts": "STARTSWITH", "ends": "ENDSWITH"}
+    matched: Node
+    if pattern.match == "exact":
+        matched = Binary(0, "=", value, text)
+    else:
+        matched = Call(0, functions[pattern.match], (value, text))
+    if pattern.exclude:
+        matched = Binary(0, "OR", Call(0, "ISNULL", (ref,)), Unary(0, "NOT", matched))
+    return to_formula(matched)
+
+
+def _relative(
+    existing: Filter | None, filter_id: str, use: FieldUse, value: RelativeValue, field: DataField
+) -> Filter:
+    """相對日期：工作表上原本就是相對日期篩選時只改期間（基準日、Null 與篩選群組不變）；否則加上一個。"""
+    if isinstance(existing, RelativeDateFilter):
+        return existing.model_copy(update=value.model_dump())
+    if field.datatype not in ("date", "datetime"):
+        raise StateError(f"欄位「{field.caption}」不是日期，不能用相對日期篩選")
+    stage = (
+        existing.stage if existing is not None and not isinstance(existing, TupleFilter) else None
+    )
+    return RelativeDateFilter(
+        kind="relative_date",
+        id=filter_id,
+        field=FieldUse(field=use.field),
+        stage=stage if stage in ("context", "dimension") else "dimension",  # type: ignore[arg-type]
+        source_ref=f"state:{use_key(use)}",
+        **value.model_dump(),
+    )
+
+
+def _pattern(
+    existing: Filter | None, filter_id: str, use: FieldUse, value: PatternValue, field: DataField
+) -> Filter:
+    """萬用字元比對：條件換成輸入的文字；原本先選取的成員（篩選對話框的「一般」頁）不變。文字是空的時
+    沒有條件（所有的值）。"""
+    if field.datatype != "string" or use.date is not None:
+        raise StateError(f"欄位「{field.caption}」不是字串，不能用萬用字元比對")
+    mode: Literal["include", "exclude", "all"] = "all"
+    values: list[Scalar] = []
+    stage = "dimension"
+    group: str | None = None
+    if isinstance(existing, (CategoricalFilter, ConditionFilter)):
+        mode, values, group = existing.mode, list(existing.values), existing.group
+        if existing.stage in ("context", "dimension"):
+            stage = existing.stage
+    source = f"state:{use_key(use)}"
+    if not value.text:
+        return CategoricalFilter(
+            kind="categorical",
+            id=filter_id,
+            field=use,
+            stage=stage,  # type: ignore[arg-type]
+            mode=mode,
+            values=values,
+            group=group,
+            source_ref=source,
+        )
+    return ConditionFilter(
+        kind="condition",
+        id=filter_id,
+        field=use,
+        stage=stage,  # type: ignore[arg-type]
+        condition=wildcard_condition(field, value),
+        mode=mode,
+        values=values,
+        group=group,
+        source_ref=source,
+    )
+
+
+def _replace(existing: Filter, value: FilterValue, field: DataField) -> Filter:
     assert not isinstance(existing, TupleFilter)
+    if value.relative is not None:
+        return _relative(existing, existing.id, existing.field, value.relative, field)
+    if value.pattern is not None:
+        return _pattern(existing, existing.id, existing.field, value.pattern, field)
+    if isinstance(existing, ConditionFilter) and not value.is_range:
+        # 條件篩選的控制項：選取的成員是「一般」頁的選取，條件不變（與 Top N 篩選相同）
+        mode = value.mode or "include"
+        return existing.model_copy(
+            update={"mode": mode, "values": [] if mode == "all" else list(value.values)}
+        )
     if isinstance(existing, TopNFilter):
         # 排名前先選取的成員（篩選對話框的「一般」頁）；Top N 本身不變
         mode = value.mode or "include"
@@ -415,9 +575,17 @@ def _replace(existing: Filter, value: FilterValue) -> Filter:
 
 
 def _new_filter(
-    filter_id: str, use: FieldUse, value: FilterValue, stage: str = "dimension"
+    filter_id: str,
+    use: FieldUse,
+    value: FilterValue,
+    stage: str = "dimension",
+    field: DataField | None = None,
 ) -> Filter:
     source = f"state:{use_key(use)}"
+    if field is not None and value.relative is not None:
+        return _relative(None, filter_id, use, value.relative, field)
+    if field is not None and value.pattern is not None:
+        return _pattern(None, filter_id, use, value.pattern, field)
     if value.is_range:
         return RangeFilter(
             kind="range",

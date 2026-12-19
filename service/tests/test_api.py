@@ -332,6 +332,8 @@ def test_cases(client: TestClient) -> None:
                 "min": None,
                 "max": None,
                 "include_null": None,
+                "relative": None,
+                "pattern": None,
             }
         },
         "parameters": {"p_parameter_1": 2},
@@ -344,6 +346,7 @@ def test_cases(client: TestClient) -> None:
         "viewport": None,
         "marks": [],
         "story": None,
+        "sorts": [],
     }
 
 
@@ -422,3 +425,85 @@ def test_dynamic_parameters(tmp_path: Path) -> None:
     assert params["Region Choice"]["value"] == "East"
     # 報表本身（golden.ir.json）不變
     assert {p.caption: p.value for p in load_ir(golden).parameters}["As Of"] == "2020-01-01"
+
+
+def test_render_with_viewer_sort_and_filter_cards(client: TestClient) -> None:
+    """檢視者在檢視上改的排序、相對日期與萬用字元比對：狀態只帶結構化的值，回應列出可以排序的地方。"""
+    features = "/api/workbooks/superstore_features"
+    url = f"{features}/worksheets/ws_sub_category_sales/render"
+    data = client.post(url, json={}).json()
+    assert data["sorting"]["axes"] == [
+        {
+            "key": "sum(f_sales)",
+            "shelf": "columns",
+            "field": "f_sub_category",
+            "label": "Sub-Category",
+            "order": None,
+        }
+    ]
+    assert [item["key"] for item in data["sorting"]["labels"]] == ["f_category", "f_sub_category"]
+    keys = data["table"]["keys"]
+    at = {key: keys.index(key) for key in ("f_category", "f_sub_category", "sum(f_sales)")}
+    sort = {"field": "f_sub_category", "by": "sum(f_sales)", "order": "desc"}
+    data = client.post(url, json={"sorts": [sort]}).json()
+    assert data["sorting"]["axes"][0]["order"] == "desc"
+    groups: dict[str, list[float]] = {}
+    for row in data["table"]["raw"]:
+        groups.setdefault(row[at["f_category"]], []).append(float(row[at["sum(f_sales)"]]))
+    assert list(groups) == ["Furniture", "Office Supplies", "Technology"]
+    assert all(values == sorted(values, reverse=True) for values in groups.values())
+    # 已經不在檢視上的維度或量值（切入後收合、報表改版後留下的排序）：不套用，檢視照常；狀態不接受公式
+    unsorted = client.post(url, json={}).json()["table"]["raw"]
+    for stale in (
+        {"field": "f_region", "order": "asc"},
+        {"field": "f_category", "by": "sum(f_profit)", "order": "asc"},
+    ):
+        response = client.post(url, json={"sorts": [stale]})
+        assert response.status_code == 200
+        assert response.json()["table"]["raw"] == unsorted
+    assert (
+        client.post(url, json={"sorts": [{"field": "f_category", "sql": "1"}]}).status_code == 422
+    )
+    # 切入之後排序下一層；完整資料（「資料」連結、下載）以同樣的狀態查得出來
+    detail = f"{features}/worksheets/ws_category_detail"
+    state = {"drill": {"f_category": 1}, "sorts": [sort]}
+    drilled = client.post(f"{detail}/render", json=state).json()
+    assert drilled["sorting"]["axes"][0] == {
+        "key": "sum(f_sales)",
+        "shelf": "columns",
+        "field": "f_sub_category",
+        "label": "Sub-Category",
+        "order": "desc",
+    }
+    keys = drilled["table"]["keys"]
+    sales: dict[str, list[float]] = {}
+    for row in drilled["table"]["raw"]:
+        sales.setdefault(row[keys.index("f_category")], []).append(
+            float(row[keys.index("sum(f_sales)")])
+        )
+    assert all(v == sorted(v, reverse=True) and len(v) > 1 for v in sales.values())
+    assert client.post(f"{detail}/render", json={"sorts": [sort]}).status_code == 200
+    full = client.post(f"{detail}/underlying", json={"state": state, "limit": 5})
+    assert full.status_code == 200 and len(full.json()["rows"]) == 5
+
+    son = f"{features}/worksheets/ws_son_customers_by_region/render"
+    everyone = client.post(son, json={"filters": {"f_customer_name": {"pattern": {"text": ""}}}})
+    starts = {"filters": {"f_customer_name": {"pattern": {"match": "starts", "text": "aa"}}}}
+    some = client.post(son, json=starts).json()
+    assert some["applied"] == ["f_customer_name"]
+    total = sum(float(row[1]) for row in everyone.json()["table"]["raw"])
+    assert 0 < sum(float(row[1]) for row in some["table"]["raw"]) < total
+    # 狀態不接受公式
+    formula = {"filters": {"f_customer_name": {"condition": "TRUE"}}}
+    assert client.post(son, json=formula).status_code == 422
+
+    recent = f"{features}/worksheets/ws_recent_sales_by_category/render"
+    year = {"period": "year", "first": 0, "last": 0, "include_future": False}
+    state = {"today": "2024-12-31", "filters": {"f_order_date": {"relative": year}}}
+    months = client.post(recent, json={"today": "2024-12-31"}).json()["table"]["raw"]
+    whole = client.post(recent, json=state).json()["table"]["raw"]
+    assert sum(float(r[1]) for r in whole) > sum(float(r[1]) for r in months) > 0
+    backwards = {
+        "filters": {"f_order_date": {"relative": {"period": "day", "first": 2, "last": 1}}}
+    }
+    assert client.post(recent, json=backwards).status_code == 422
