@@ -139,6 +139,10 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   `:share`），以及 Tableau 舊連結的路徑（`/views/<workbook>/<view>`、`/#/views/…`）換到對應的 view
   （`tmig_service.tableau_links`；有 Tableau Server 匯出的網址名稱時以它為準，沒有時依名稱推定）。規則依對 Tableau 的
   了解實作，**沒有與 Tableau 並排比對，也沒有拿公司真正的連結試過**。順便修了檢視器頁面的快取標頭（升級後不會拿到舊頁面）。
+  第二批：首頁依 Project 瀏覽（`/?project=<代號>`、`GET /api/home/projects`）、排序（名稱、擁有者、最近修改、檢視次數）、
+  每份報表的 Project／擁有者／修改時間／檢視次數、報表頁（`/w/<報表>/views`、`GET /api/workbooks/{wb}/summary`）、
+  整份報表加入我的最愛與在首頁移除、瀏覽器分頁的標題；還沒有縮圖與格狀的檢視，報表多（幾百份）時沒有看過。
+  第一批的完整測試（6f7b4fc，Windows、沒有資料庫引擎）：3042 項通過、145 項略過。
   每修一批要同步更新 `docs/server-coverage.md` 的那幾列與開頭的統計
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知
   使用者後，使用者決定照樣把離線安裝檔發布到公開的 Release；repo 的公開與否由使用者決定，不要自己改，也不要在

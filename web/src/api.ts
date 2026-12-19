@@ -11,6 +11,7 @@ import type {
   Domain,
   IR,
   Me,
+  ProjectInfo,
   PublishResult,
   QueryState,
   RenderResponse,
@@ -88,6 +89,10 @@ export const api = {
     request<{ user: Me["user"] }>("/auth/dev", { method: "POST", body: JSON.stringify({ username }) }),
   logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
   workbooks: () => request<WorkbookSummary[]>("/api/workbooks"),
+  /** 報表頁：一份報表在清單上的那一筆 */
+  workbookSummary: (id: string) => request<WorkbookSummary>(`${wb(id)}/summary`),
+  /** 首頁依 Project 瀏覽：看得到的報表所在的 Project 與它們的上層 */
+  projects: () => request<ProjectInfo[]>("/api/home/projects"),
   ir: (id: string) => request<IR>(`${wb(id)}/ir`),
   cases: (id: string) => request<CaseInfo[]>(`${wb(id)}/cases`),
   /** Tableau 的網址（/views/<workbook>/<view>）對應的報表與 view：移轉之前的連結換到這裡的網址 */

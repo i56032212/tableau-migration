@@ -37,6 +37,7 @@ import { exportView } from "./exporter";
 import { animationFor } from "./markAnimation";
 import {
   DesktopTokensButton,
+  formatTime,
   Modal,
   OpenFromServerDialog,
   PublishDatasourceDialog,
@@ -66,13 +67,13 @@ import { Editor } from "./editor/Editor";
 import { StoryEditor } from "./editor/StoryEditor";
 import { DatasourceFrame, DesktopMenuBar, type TabKind, WorkspaceContext, type WorkspaceInfo } from "./editor/Workspace";
 import { StoryView } from "./Story";
-import type { CaseInfo, DatasourceSummary, IR, Me, TableauView, WorkbookSummary } from "./types";
+import type { CaseInfo, DatasourceSummary, IR, Me, ProjectInfo, TableauView, WorkbookSummary } from "./types";
 import { PageControl, pagesOf } from "./PageControl";
 import { PageSetupDialog, type PagesPrinting } from "./PageSetup";
 import { SheetControls } from "./SheetControls";
 import { WorksheetView } from "./WorksheetView";
 
-// 路由：/、/w/<報表>、/w/<報表>/d/<dashboard>、/w/<報表>/s/<工作表>、/w/<報表>/story/<Story>、
+// 路由：/（?project=<Project> 只看這個 Project）、/w/<報表>（開啟第一個檢視）、/w/<報表>/views（報表頁）、/w/<報表>/d/<dashboard>、/w/<報表>/s/<工作表>、/w/<報表>/story/<Story>、
 // /w/<報表>/ds/<資料源>、/w/<報表>/edit/<工作表>（桌面版的編輯器）、/admin/<分頁>（站台管理）、/subscriptions（我的訂閱）、/datasources（資料源）；?case=<篩選組合>
 // 檢視的網址參數（照 Tableau 的寫法）：?欄位=值（多個值以逗號分隔）篩選、?參數=值 設定參數；:share=<代號> 是分享連結帶的檢視狀態
 // Tableau 的網址（移轉之前的連結）：/views/<workbook>/<view>、/t/<站台>/views/…、/#/views/…、/#/site/<站台>/views/… → 換到對應的 view
@@ -82,6 +83,7 @@ type Route =
   | { page: "subscriptions" }
   | { page: "datasources" }
   | { page: "tableau"; workbook: string; view: string | null }
+  | { page: "report"; workbook: string }
   | { page: "workbook"; workbook: string }
   | { page: "dashboard"; workbook: string; dashboard: string }
   | { page: "sheet"; workbook: string; worksheet: string }
@@ -101,6 +103,7 @@ function parseRoute(path: string): Route {
   const views = parts[0] === "views" ? 1 : parts[0] === "t" && parts[2] === "views" ? 3 : 0;
   if (views && parts[views]) return { page: "tableau", workbook: parts[views], view: parts[views + 1] ?? null };
   if (parts[0] === "w" && parts[1]) {
+    if (parts[2] === "views" && !parts[3]) return { page: "report", workbook: parts[1] };
     if (parts[2] === "d" && parts[3]) return { page: "dashboard", workbook: parts[1], dashboard: parts[3] };
     if (parts[2] === "s" && parts[3]) return { page: "sheet", workbook: parts[1], worksheet: parts[3] };
     if (parts[2] === "story" && parts[3]) return { page: "story", workbook: parts[1], story: parts[3] };
@@ -121,6 +124,56 @@ function viewPath(
   id: string,
 ): string {
   return `/w/${encodeURIComponent(workbook)}/${kind}/${encodeURIComponent(id)}`;
+}
+
+/** 報表頁（Tableau Server 的 workbook 頁）：這份報表的檢視、資料源與詳細資料。 */
+function reportPath(workbook: string): string {
+  return `/w/${encodeURIComponent(workbook)}/views`;
+}
+
+/** 首頁只看一個 Project 的網址。 */
+function projectPath(project: string | null): string {
+  return project ? `/?project=${encodeURIComponent(project)}` : "/";
+}
+
+type HomeSort = "name" | "owner" | "modified" | "visits";
+const HOME_SORT_KEY = "tmig.home.sort";
+const HOME_SORTS: { value: HomeSort; label: string }[] = [
+  { value: "name", label: "名稱" },
+  { value: "owner", label: "擁有者" },
+  { value: "modified", label: "最近修改" },
+  { value: "visits", label: "檢視次數" },
+];
+
+function time(value: string | null | undefined): number {
+  const parsed = value ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** 報表清單的排序（與 Tableau Server 的內容清單相同：名稱、擁有者、修改時間、檢視次數）；相同時依名稱。 */
+function sortReports<T extends WorkbookSummary>(items: T[], sort: HomeSort): T[] {
+  const byName = (a: T, b: T) => a.name.localeCompare(b.name, "zh-Hant");
+  const order: Record<HomeSort, (a: T, b: T) => number> = {
+    name: byName,
+    // 沒有擁有者的排在最後
+    owner: (a, b) =>
+      Number(!a.owner) - Number(!b.owner) || (a.owner ?? "").localeCompare(b.owner ?? "", "zh-Hant") || byName(a, b),
+    modified: (a, b) => time(b.modified_at) - time(a.modified_at) || byName(a, b),
+    visits: (a, b) => (b.visits ?? 0) - (a.visits ?? 0) || byName(a, b),
+  };
+  return [...items].sort(order[sort]);
+}
+
+/** Project 與它的上層（由上而下）。 */
+function projectTrail(projects: ProjectInfo[], id: string | null | undefined): ProjectInfo[] {
+  const trail: ProjectInfo[] = [];
+  let current = projects.find((p) => p.id === id);
+  while (current && !trail.includes(current)) {
+    trail.unshift(current);
+    const parent = current.parent;
+    current = parent ? projects.find((p) => p.id === parent) : undefined;
+  }
+  return trail;
 }
 
 /** 不是輸入文字用的 input：焦點在上面時快捷鍵照常（勾過的核取方塊、按鈕、滑桿…）。 */
@@ -156,6 +209,32 @@ function adoptTableauHash() {
   if (match) window.history.replaceState(null, "", `/${match[1]}${match[2] ?? ""}`);
 }
 
+const APP_TITLE = "Tableau 移轉檢視器";
+
+/**
+ * 瀏覽器分頁的標題（Tableau Server 是 view 的名稱）：這一頁的名稱，分頁、書籤與瀏覽紀錄才分得出是哪一份；
+ * 離開這一頁時改回平台的名稱。桌面版的視窗標題是外殼的，不跟著變。
+ */
+function usePageTitle(title: string | null | undefined): void {
+  useEffect(() => {
+    document.title = title || APP_TITLE;
+    return () => {
+      document.title = APP_TITLE;
+    };
+  }, [title]);
+}
+
+function PageTitle({ title }: { title: string }) {
+  usePageTitle(title);
+  return null;
+}
+
+const PAGE_TITLES: Partial<Record<Route["page"], string>> = {
+  admin: "站台管理",
+  subscriptions: "我的訂閱",
+  datasources: "資料源",
+};
+
 function Link({ to, children, className }: { to: string; children: React.ReactNode; className?: string }) {
   return (
     <a
@@ -190,10 +269,13 @@ export function App() {
       {(me) => (
         <>
           {me.mode === "desktop" && <DesktopCommands />}
+          {me.mode !== "desktop" && PAGE_TITLES[route.page] && <PageTitle title={PAGE_TITLES[route.page] ?? ""} />}
           {/* 桌面版只有這一排功能表（外殼沒有原生選單）：編輯器有自己的，其他頁面用這一個 */}
           {me.mode === "desktop" && !route.page.startsWith("edit") && <DesktopMenuBar navigate={navigate} />}
           {route.page === "home" ? (
-            <Home me={me} />
+            <Home me={me} search={location.search} />
+          ) : route.page === "report" ? (
+            <ReportPage workbook={route.workbook} me={me} />
           ) : route.page === "admin" ? (
             <AdminPage me={me} tab={route.tab} go={navigate} />
           ) : route.page === "subscriptions" ? (
@@ -311,8 +393,14 @@ function DesktopCommands() {
   );
 }
 
-function Home({ me }: { me: Me }) {
+function Home({ me, search: locationSearch }: { me: Me; search: string }) {
   const [workbooks, setWorkbooks] = useState<WorkbookSummary[] | null>(null);
+  // 依 Project 瀏覽（Tableau Server 的 Explore）：看得到的報表所在的 Project；網址的 ?project= 是目前看的那一個
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [sort, setSort] = useState<HomeSort>(() => {
+    const saved = window.localStorage.getItem(HOME_SORT_KEY);
+    return HOME_SORTS.some((s) => s.value === saved) ? (saved as HomeSort) : "name";
+  });
   const [error, setError] = useState<string | null>(null);
   // 伺服器有排程管理時才有「我的訂閱」；有報表庫時才有我的最愛，有使用紀錄時才有最近檢視
   const [subscriptions, setSubscriptions] = useState<number | null>(null);
@@ -326,6 +414,11 @@ function Home({ me }: { me: Me }) {
       .workbooks()
       .then(setWorkbooks)
       .catch((e: Error) => setError(e.message));
+    if (!desktop)
+      api
+        .projects()
+        .then(setProjects)
+        .catch(() => setProjects([]));
     if (!desktop && me.user) {
       scheduleApi
         .mine()
@@ -347,9 +440,26 @@ function Home({ me }: { me: Me }) {
   }, [desktop, me.user]);
   const query = search.trim().toLowerCase();
   const matches = (text: string) => !query || text.toLowerCase().includes(query);
-  const shown = workbooks
+  const projectId = new URLSearchParams(locationSearch).get("project");
+  const project = projects.find((p) => p.id === projectId) ?? null;
+  const trail = projectTrail(projects, project?.id);
+  // 這個 Project（含下層）裡的報表
+  const within = (wb: WorkbookSummary, id: string) => projectTrail(projects, wb.project).some((p) => p.id === id);
+  const folders = projects.filter((p) => (p.parent ?? null) === (project?.id ?? null));
+  // 搜尋時找全部的報表（名稱、擁有者、Project）；沒有搜尋、選了 Project 時只列直接放在這個 Project 的報表
+  const listed = workbooks?.filter((wb) => query || !project || wb.project === project.id);
+  const sortable = (workbooks ?? []).reduce(
+    (found, wb) => ({
+      owner: found.owner || !!wb.owner,
+      modified: found.modified || !!wb.modified_at,
+      visits: found.visits || (wb.visits !== null && wb.visits !== undefined),
+    }),
+    { owner: false, modified: false, visits: false },
+  );
+  const activeSort: HomeSort = sort !== "name" && !sortable[sort] ? "name" : sort;
+  const shown = (listed ? sortReports(listed, desktop ? "name" : activeSort) : undefined)
     ?.map((wb) => {
-      const hit = matches(wb.name);
+      const hit = matches(wb.name) || (!!query && (matches(wb.owner ?? "") || matches(wb.project_name ?? "")));
       return {
         ...wb,
         dashboards: wb.dashboards.filter((d) => hit || matches(d.name)),
@@ -410,17 +520,56 @@ function Home({ me }: { me: Me }) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          {!desktop && (sortable.owner || sortable.modified || sortable.visits) && (
+            <label className="home-sort">
+              排序
+              <select
+                aria-label="排序"
+                value={activeSort}
+                onChange={(e) => {
+                  const chosen = e.target.value as HomeSort;
+                  setSort(chosen);
+                  window.localStorage.setItem(HOME_SORT_KEY, chosen);
+                }}
+              >
+                {HOME_SORTS.filter((s) => s.value === "name" || sortable[s.value]).map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       )}
       {!query && favorites && favorites.length > 0 && (
         <section className="home-shortcuts" aria-label="我的最愛">
           <h2>我的最愛</h2>
           <div className="wb-links">
-            {favorites.map((f) => (
-              <Link key={`${f.report}:${f.view ?? ""}`} to={viewLink(f.report, f.view)}>
-                ★ {f.view_name ? `${reportName(f.report, f.report_name)}／${f.view_name}` : reportName(f.report, f.report_name)}
-              </Link>
-            ))}
+            {favorites.map((f) => {
+              const label = f.view_name
+                ? `${reportName(f.report, f.report_name)}／${f.view_name}`
+                : reportName(f.report, f.report_name);
+              return (
+                <span key={`${f.report}:${f.view ?? ""}`} className="favorite-item">
+                  <Link to={f.view ? viewLink(f.report, f.view) : reportPath(f.report)}>★ {label}</Link>
+                  <button
+                    type="button"
+                    className="link"
+                    title="從我的最愛移除"
+                    aria-label={`從我的最愛移除 ${label}`}
+                    onClick={() =>
+                      void viewerApi
+                        .setFavorite(f.report, f.view, false)
+                        .then(setFavorites)
+                        .catch(() => undefined)
+                    }
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
           </div>
         </section>
       )}
@@ -436,7 +585,33 @@ function Home({ me }: { me: Me }) {
           </div>
         </section>
       )}
+      {!query && projects.length > 0 && (
+        <nav className="home-projects" aria-label="Project">
+          <div className="project-trail">
+            {project ? <Link to="/">全部報表</Link> : <strong>全部報表</strong>}
+            {trail.map((p) => (
+              <span key={p.id}>
+                <span className="sep">/</span>
+                {p.id === project?.id ? <strong>{p.name}</strong> : <Link to={projectPath(p.id)}>{p.name}</Link>}
+              </span>
+            ))}
+          </div>
+          {folders.length > 0 && (
+            <div className="project-folders">
+              {folders.map((p) => (
+                <Link key={p.id} to={projectPath(p.id)} className="project-folder">
+                  {p.name}
+                  <span className="muted">（{workbooks?.filter((wb) => within(wb, p.id)).length ?? 0}）</span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </nav>
+      )}
       {query && shown?.length === 0 && <p className="hint">找不到「{search.trim()}」。</p>}
+      {!query && project && shown?.length === 0 && (
+        <p className="hint">這個 Project 裡沒有直接放報表{folders.length > 0 ? "，報表在下層的 Project 裡" : ""}。</p>
+      )}
       {workbooks?.length === 0 && (
         <p>
           {desktop
@@ -448,8 +623,9 @@ function Home({ me }: { me: Me }) {
       )}
       <ul className="workbooks">
         {shown?.map((wb) => (
-          <li key={wb.id}>
-            <div className="wb-name">{wb.name}</div>
+          <li key={wb.id} data-report={wb.id}>
+            <div className="wb-name">{desktop ? wb.name : <Link to={reportPath(wb.id)}>{wb.name}</Link>}</div>
+            {!desktop && <ReportMeta report={wb} />}
             <div className="wb-links">
               {wb.dashboards.map((d) => (
                 <Link key={d.id} to={viewPath(wb.id, "d", d.id)}>
@@ -479,6 +655,145 @@ function Home({ me }: { me: Me }) {
           </li>
         ))}
       </ul>
+    </main>
+  );
+}
+
+/** 報表的 Project、擁有者、修改時間與檢視次數（首頁的清單與報表頁；有的才顯示）。 */
+function ReportMeta({ report }: { report: WorkbookSummary }) {
+  const items: React.ReactNode[] = [];
+  if (report.project && report.project_name)
+    items.push(
+      <span key="project">
+        Project：<Link to={projectPath(report.project)}>{report.project_name}</Link>
+      </span>,
+    );
+  if (report.owner) items.push(<span key="owner">擁有者：{report.owner}</span>);
+  if (report.modified_at) items.push(<span key="modified">修改：{formatTime(report.modified_at)}</span>);
+  if (report.visits !== null && report.visits !== undefined)
+    items.push(
+      <span key="visits" title="最近 90 天的檢視次數">
+        檢視 {report.visits} 次
+      </span>,
+    );
+  if (items.length === 0) return null;
+  return <div className="wb-meta">{items}</div>;
+}
+
+/**
+ * 報表頁（Tableau Server 的 workbook 頁）：這份報表的詳細資料（Project、擁有者、修改時間、版本、檢視次數）、
+ * 看得到的檢視與資料源；可以把整份報表加入我的最愛。
+ */
+function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
+  const [report, setReport] = useState<WorkbookSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  // 資料源：沒有檢視報表定義的權限時不列（null）
+  const [sources, setSources] = useState<DatasourceSummary[] | null>(null);
+  const [access, setAccess] = useState<ViewerAccess | null>(null);
+  useEffect(() => {
+    setReport(null);
+    setError(null);
+    api
+      .workbookSummary(workbook)
+      .then(setReport)
+      .catch((e: unknown) => setError(errorText(e)));
+    api
+      .projects()
+      .then(setProjects)
+      .catch(() => setProjects([]));
+    api
+      .datasources(workbook)
+      .then(setSources)
+      .catch(() => setSources(null));
+    viewerApi
+      .access(workbook)
+      .then(setAccess)
+      .catch(() => setAccess(null));
+  }, [workbook]);
+  usePageTitle(report?.name);
+  if (error)
+    return (
+      <main className="home">
+        <p className="error">找不到這份報表：{error}</p>
+        <p>
+          <Link to="/">回到報表清單</Link>
+        </p>
+      </main>
+    );
+  if (!report) return <main>載入中…</main>;
+  const sheets = report.worksheets.filter((w) => !w.hidden);
+  const count = report.dashboards.length + (report.stories?.length ?? 0) + sheets.length;
+  return (
+    <main className="home report-page">
+      <div className="home-header">
+        <nav className="project-trail" aria-label="導覽路徑">
+          <Link to="/">報表</Link>
+          {projectTrail(projects, report.project).map((p) => (
+            <span key={p.id}>
+              <span className="sep">/</span>
+              <Link to={projectPath(p.id)}>{p.name}</Link>
+            </span>
+          ))}
+          <span className="sep">/</span>
+          <strong>{report.name}</strong>
+        </nav>
+        <UserBar me={me} />
+      </div>
+      <div className="report-title">
+        <h1>{report.name}</h1>
+        {access?.store && <FavoriteButton workbook={workbook} view={null} />}
+      </div>
+      <ReportMeta report={report} />
+      {report.published && (
+        <div className="wb-meta">
+          <span>
+            第 {report.published.version} 版，{report.published.publisher} 發布於 {formatTime(report.published.published_at)}
+          </span>
+        </div>
+      )}
+      {report.unsupported > 0 && <div className="error">有 {report.unsupported} 筆不支援的元素</div>}
+      <section aria-label="檢視">
+        <h2>檢視（{count}）</h2>
+        {count === 0 && <p className="hint">這份報表裡沒有你可以看的檢視。</p>}
+        <ul className="report-views">
+          {report.dashboards.map((d) => (
+            <li key={d.id}>
+              <Link to={viewPath(workbook, "d", d.id)}>{d.name}</Link>
+              <span className="muted">dashboard</span>
+            </li>
+          ))}
+          {report.stories?.map((st) => (
+            <li key={st.id}>
+              <Link to={viewPath(workbook, "story", st.id)}>{st.name}</Link>
+              <span className="muted">Story</span>
+            </li>
+          ))}
+          {sheets.map((w) => (
+            <li key={w.id}>
+              <Link to={viewPath(workbook, "s", w.id)}>{w.name}</Link>
+              <span className="muted">工作表</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      {sources && sources.length > 0 && (
+        <section aria-label="資料源">
+          <h2>資料源（{sources.length}）</h2>
+          <ul className="report-views">
+            {sources.map((d) => (
+              <li key={d.id}>
+                <Link to={viewPath(workbook, "ds", d.id)}>{d.caption || d.name}</Link>
+                <span className="muted">
+                  {d.published
+                    ? "伺服器上的資料源"
+                    : { extract: "萃取", live: "即時連線", file: "檔案" }[d.connection.kind]}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </main>
   );
 }
@@ -524,7 +839,12 @@ function WorkbookPage({
 }: {
   route: Exclude<
     Route,
-    { page: "home" } | { page: "admin" } | { page: "subscriptions" } | { page: "datasources" } | { page: "tableau" }
+    | { page: "home" }
+    | { page: "admin" }
+    | { page: "subscriptions" }
+    | { page: "datasources" }
+    | { page: "tableau" }
+    | { page: "report" }
   >;
   caseName: string | null;
   /** 網址的查詢字串：?欄位=值 的篩選與 :share（分享連結帶的檢視狀態） */
@@ -748,10 +1068,15 @@ function WorkbookPage({
         : route.page === "story"
           ? route.story
           : null;
-  const known =
-    ir !== null &&
-    viewId !== null &&
-    [...ir.dashboards, ...ir.worksheets, ...(ir.stories ?? [])].some((v) => v.id === viewId);
+  const viewName =
+    ir !== null && viewId !== null
+      ? [...ir.dashboards, ...ir.worksheets, ...(ir.stories ?? [])].find((v) => v.id === viewId)?.name
+      : undefined;
+  const known = viewName !== undefined;
+  // 分頁的標題：檢視的名稱在前（分頁窄的時候先看到），後面是報表的名稱
+  usePageTitle(
+    me.mode === "desktop" || !ir ? null : viewName ? `${viewName} - ${ir.workbook.name}` : ir.workbook.name,
+  );
   useEffect(() => {
     if (known && viewId) void api.visit(workbook, viewId);
   }, [workbook, viewId, known]);
@@ -919,7 +1244,13 @@ function WorkbookPage({
           報表
         </Link>
         <span className="sep">/</span>
-        <span className="wb">{ir.workbook.name}</span>
+        {me.mode === "desktop" ? (
+          <span className="wb">{ir.workbook.name}</span>
+        ) : (
+          <Link to={reportPath(workbook)} className="wb">
+            {ir.workbook.name}
+          </Link>
+        )}
         <select
           className="view-switch"
           aria-label="切換檢視"

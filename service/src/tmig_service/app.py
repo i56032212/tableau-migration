@@ -4,7 +4,8 @@
 
 API：
 
-- ``GET  /api/workbooks``：fixtures 中的報表
+- ``GET  /api/workbooks``：登入者看得到的報表（名稱、Project、擁有者、修改時間、檢視次數與各個 view）；
+  ``GET /api/workbooks/{wb}/summary``：其中一份（報表頁）；``GET /api/home/projects``：這些報表所在的 Project（首頁依 Project 瀏覽）
 - ``GET  /api/workbooks/{wb}/ir``：IR
 - ``POST /api/workbooks/{wb}/worksheets/{ws}/render``：依篩選與參數狀態查詢，回傳 Vega-Lite 規格（資料內嵌）與結果列數
 - ``POST /api/queries/{id}/cancel``：停止 render 的查詢（render 以 ``X-Tmig-Query`` 標出代號，見 tmig_service.query_stop）
@@ -777,7 +778,31 @@ def create_app(
                     kind=kind,  # type: ignore[arg-type]
                 )
             )
+            with visit_lock:
+                if visit_cache:
+                    counts = visit_cache[0][1]
+                    counts[wb] = counts.get(wb, 0) + 1
         return Response(status_code=204)
+
+    VISIT_DAYS = 90
+    visit_cache: list[tuple[float, dict[str, int]]] = []
+    visit_lock = threading.Lock()
+
+    def visit_counts() -> dict[str, int] | None:
+        """最近 90 天每份報表的檢視次數（首頁的排序與報表頁；Tableau 的內容清單也顯示檢視次數）；沒有使用紀錄時
+        None。讀一次使用紀錄後記在記憶體裡十分鐘，期間新的檢視直接加上去（見 visit）。"""
+        if usage is None:
+            return None
+        with visit_lock:
+            now = time.monotonic()
+            if visit_cache and now - visit_cache[0][0] < 600:
+                return dict(visit_cache[0][1])
+            since = dt.datetime.now(dt.UTC) - dt.timedelta(days=VISIT_DAYS)
+            counts: dict[str, int] = {}
+            for item in usage.visits(since):
+                counts[item.workbook] = counts.get(item.workbook, 0) + 1
+            visit_cache[:] = [(now, counts)]
+            return dict(counts)
 
     @app.get("/api/usage")
     def usage_summary(user: User, days: int = 90) -> dict[str, Any]:
@@ -797,51 +822,114 @@ def create_app(
             "workbooks": [u.to_dict() for u in summarize(visits, names)],
         }
 
+    def tableau_entry(loaded: Loaded) -> WorkbookEntry | None:
+        """報表在權限檔（Tableau Server 的匯出，或報表庫自己的權限）中的那一筆；沒有權限檔的 fixtures 報表為 None。"""
+        if loaded.published is not None:
+            return rights.entry(loaded.published)
+        if authorizer.permissions is not None:
+            return authorizer.entry(loaded.directory, loaded.ir)
+        return None
+
+    def summary_of(
+        name: str,
+        loaded: Loaded,
+        grant: Grant,
+        user: Identity | None,
+        counts: dict[str, int] | None,
+    ) -> dict[str, Any]:
+        """報表清單的一筆：名稱、Project、擁有者、修改時間、檢視次數與登入者看得到的 view。"""
+        ir = loaded.ir
+        record = loaded.published
+        entry = tableau_entry(loaded)
+        project = entry.project if entry is not None else None
+        modified: str | None = None
+        if record is not None:
+            modified = record.latest.published_at
+        elif loaded.stamp:
+            modified = dt.datetime.fromtimestamp(loaded.stamp, dt.UTC).isoformat(timespec="seconds")
+        return {
+            "id": name,
+            "published": None
+            if record is None
+            else {
+                "project": record.project,
+                "project_name": rights.project_path(record.project),
+                "version": record.latest.version,
+                "published_at": record.latest.published_at,
+                "publisher": record.latest.publisher,
+                "can_download": rights.download(user, record).allowed,
+                "can_overwrite": rights.overwrite(user, record).allowed,
+            },
+            "workbook": ir.workbook.id,
+            "name": loaded.name,
+            "project": project,
+            "project_name": rights.project_path(project) if project else None,
+            "owner": entry.owner if entry is not None else None,
+            "modified_at": modified,
+            "visits": counts.get(name, 0) if counts is not None else None,
+            "dashboards": [
+                {"id": d.id, "name": d.name}
+                for d in ir.dashboards
+                if grant.dashboard_allowed(d.name)
+            ],
+            "worksheets": [
+                {"id": w.id, "name": w.name, "hidden": w.hidden}
+                for w in ir.worksheets
+                if grant.worksheet_allowed(ir, w.id)
+            ],
+            "stories": [
+                {"id": s.id, "name": s.name} for s in ir.stories if grant.story_allowed(s.name)
+            ],
+            "unsupported": len(ir.unsupported),
+        }
+
     @app.get("/api/workbooks")
     def workbooks(user: User) -> list[dict[str, Any]]:
         result = []
+        counts = visit_counts()
         for name in workspace.names():
             loaded = workspace.get(name)
-            ir = loaded.ir
             grant = grant_for(loaded, user)
             if not grant.allowed:
                 continue
-            record = loaded.published
-            result.append(
-                {
-                    "id": name,
-                    "published": None
-                    if record is None
-                    else {
-                        "project": record.project,
-                        "project_name": rights.project_path(record.project),
-                        "version": record.latest.version,
-                        "published_at": record.latest.published_at,
-                        "publisher": record.latest.publisher,
-                        "can_download": rights.download(user, record).allowed,
-                        "can_overwrite": rights.overwrite(user, record).allowed,
-                    },
-                    "workbook": ir.workbook.id,
-                    "name": loaded.name,
-                    "dashboards": [
-                        {"id": d.id, "name": d.name}
-                        for d in ir.dashboards
-                        if grant.dashboard_allowed(d.name)
-                    ],
-                    "worksheets": [
-                        {"id": w.id, "name": w.name, "hidden": w.hidden}
-                        for w in ir.worksheets
-                        if grant.worksheet_allowed(ir, w.id)
-                    ],
-                    "stories": [
-                        {"id": s.id, "name": s.name}
-                        for s in ir.stories
-                        if grant.story_allowed(s.name)
-                    ],
-                    "unsupported": len(ir.unsupported),
-                }
-            )
+            result.append(summary_of(name, loaded, grant, user, counts))
         return result
+
+    @app.get("/api/workbooks/{wb}/summary")
+    def workbook_summary(wb: str, user: User) -> dict[str, Any]:
+        """報表頁：這份報表在清單上的那一筆（名稱、Project、擁有者、修改時間、檢視次數、看得到的 view）。"""
+        loaded, grant = granted(wb, user)
+        return summary_of(wb, loaded, grant, user, visit_counts())
+
+    @app.get("/api/home/projects")
+    def home_projects(user: User) -> list[dict[str, Any]]:
+        """首頁依 Project 瀏覽（發布用的 Project 清單是 /api/projects，見 tmig_service.publishing）：登入者看得到的報表所在的 Project 與它們的上層（上層在前）。沒有報表的 Project
+        不列出（Tableau 依 Project 本身的權限列出，這裡沒有另外判斷 Project 的檢視權限）。"""
+        used: set[str] = set()
+        for name in workspace.names():
+            loaded = workspace.get(name)
+            if not grant_for(loaded, user).allowed:
+                continue
+            entry = tableau_entry(loaded)
+            if entry is not None and entry.project:
+                used.add(entry.project)
+        known = {p.id: p for p in rights.projects()}
+        shown: set[str] = set()
+        for project_id in used:
+            current = known.get(project_id)
+            while current is not None and current.id not in shown:
+                shown.add(current.id)
+                current = known.get(current.parent or "")
+        return [
+            {
+                "id": p.id,
+                "name": p.name,
+                "parent": p.parent if p.parent in shown else None,
+                "path": rights.project_path(p.id),
+            }
+            for p in rights.projects()
+            if p.id in shown
+        ]
 
     @app.get("/api/tableau-view")
     def tableau_view(workbook: str, user: User, view: str | None = None) -> dict[str, Any]:
@@ -861,13 +949,7 @@ def create_app(
             grant = grant_for(loaded, user)
             if not grant.allowed:
                 continue
-            entry = (
-                rights.entry(loaded.published)
-                if loaded.published is not None
-                else authorizer.entry(loaded.directory, loaded.ir)
-                if authorizer.permissions is not None
-                else None
-            )
+            entry = tableau_entry(loaded)
             known = tableau_links.named(
                 [
                     entry.content_url if entry is not None else None,

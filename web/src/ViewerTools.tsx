@@ -702,7 +702,8 @@ export function CommentsButton({ workbook, view }: { workbook: string; view: str
 
 // ------------------------------------------------------------ 我的最愛
 
-export function FavoriteButton({ workbook, view }: { workbook: string; view: string }) {
+/** view 為 null：把整份報表加入我的最愛（報表頁）。 */
+export function FavoriteButton({ workbook, view }: { workbook: string; view: string | null }) {
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
     viewerApi

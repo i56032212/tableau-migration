@@ -242,6 +242,7 @@ def test_published_name_local_time_and_saved_view_name(tmp_path: Path) -> None:
             ids[name] = published.json()["report"]["id"]
         page.goto(f"{url}/")
         names = page.locator(".workbooks .wb-name")
+        # 清單依名稱排序（繁體中文的排序：中文依筆畫在前，英數字在後）
         expect(names).to_have_text(["季度銷售", "華北週報", "superstore_demo"])
         page.get_by_label("搜尋報表").fill("華北")
         expect(names).to_have_text(["華北週報"])

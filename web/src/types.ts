@@ -553,6 +553,15 @@ export interface WorkbookSummary {
   worksheets: { id: string; name: string; hidden?: boolean }[];
   stories?: { id: string; name: string }[];
   unsupported: number;
+  /** 所在的 Project（id 與完整的名稱，例如「Sales / 華北」）；沒有 Project 的報表為 null */
+  project?: string | null;
+  project_name?: string | null;
+  /** 擁有者的使用者名稱 */
+  owner?: string | null;
+  /** 最後修改的時間：發布的報表是目前這一版的發布時間，其餘是報表定義的修改時間 */
+  modified_at?: string | null;
+  /** 最近 90 天的檢視次數；伺服器沒有使用紀錄時為 null */
+  visits?: number | null;
   /** 發布到報表庫的報表（fixtures 的報表為 null） */
   published?: {
     project: string;
@@ -563,6 +572,15 @@ export interface WorkbookSummary {
     can_download: boolean;
     can_overwrite: boolean;
   } | null;
+}
+
+/** 首頁依 Project 瀏覽：看得到的報表所在的 Project 與它們的上層。 */
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  parent: string | null;
+  /** 完整的名稱，例如「Sales / 華北」 */
+  path: string;
 }
 
 export interface CaseInfo {
