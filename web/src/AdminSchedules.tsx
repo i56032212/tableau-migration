@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { forEach, type MenuItem, RowMenu, SelectAll, SelectionActions, SelectRow, useSelection } from "./adminList";
+import {
+  FilterButton,
+  FilterLayout,
+  forEach,
+  Icon,
+  type MenuItem,
+  NameCell,
+  RowActions,
+  SelectAll,
+  SelectionActions,
+  SelectRow,
+  SortHeader,
+  useSelection,
+  useSort,
+} from "./adminList";
 import { AlertsTable } from "./Alerts";
 import { ConfirmDialog } from "./dialogs";
 import {
@@ -19,7 +33,7 @@ import {
 } from "./schedules";
 import { Modal } from "./Server";
 
-// 站台管理的排程、工作（萃取更新與訂閱）與執行紀錄
+// 站台管理的排程、工作（萃取更新、訂閱與資料警示）、作業（執行紀錄）與設定
 
 type Run = (work: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
@@ -73,12 +87,24 @@ function SchedulerBanner({ data }: { data: ScheduleOverview }) {
 
 const KIND_NAMES: Record<string, string> = { Extract: "萃取更新", Subscription: "訂閱" };
 
-export function SchedulesTab({ data, run }: { data: ScheduleOverview; run: Run }) {
+function SchedulesTab({ data, run }: { data: ScheduleOverview; run: Run }) {
   const [editing, setEditing] = useState<ScheduleItem | "new" | null>(null);
   const [removing, setRemoving] = useState<ScheduleItem[] | null>(null);
-  const selection = useSelection(data.schedules.map((s) => s.id));
-  const chosen = data.schedules.filter((s) => selection.has(s.id));
   const jobs = (schedule: ScheduleItem) => schedule.tasks + schedule.subscriptions;
+  const sort = useSort(
+    data.schedules,
+    {
+      name: (s) => s.name,
+      frequency: (s) => s.description,
+      kind: (s) => (s.kind ? (KIND_NAMES[s.kind] ?? s.kind) : "萃取更新與訂閱"),
+      jobs,
+      execution: (s) => (s.execution === "Serial" ? "依序" : "平行"),
+      next: (s) => (s.state === "Active" ? s.next_run : null),
+    },
+    "name",
+  );
+  const selection = useSelection(sort.rows.map((s) => s.id));
+  const chosen = sort.rows.filter((s) => selection.has(s.id));
   /** 立即執行排程上所有的工作：排入佇列，暫停的與不能執行的略過。 */
   const runNow = (schedules: ScheduleItem[]) =>
     void run(async () => {
@@ -109,7 +135,6 @@ export function SchedulesTab({ data, run }: { data: ScheduleOverview; run: Run }
       state === "Active" ? "已啟用排程" : "已停用排程",
     );
   const actions = (schedules: ScheduleItem[], single: boolean): MenuItem[] => [
-    ...(single ? [{ label: "編輯設定…", onSelect: () => setEditing(schedules[0]) }] : []),
     { label: "立即執行", disabled: schedules.every((s) => jobs(s) === 0), onSelect: () => runNow(schedules) },
     ...(!single || schedules[0].state !== "Active"
       ? [
@@ -129,62 +154,72 @@ export function SchedulesTab({ data, run }: { data: ScheduleOverview; run: Run }
           },
         ]
       : []),
+    ...(single ? [{ label: "編輯設定…", onSelect: () => setEditing(schedules[0]) }] : []),
     { label: "刪除…", danger: true, onSelect: () => setRemoving(schedules) },
   ];
   const busy = removing?.filter((s) => jobs(s) > 0) ?? [];
   return (
     <section className="admin-section">
       <SchedulerBanner data={data} />
-      <TimezoneRow data={data} run={run} />
-      <WorkersRow data={data} run={run} />
       <div className="admin-actions">
-        <button type="button" className="primary" disabled={!data.timezone} onClick={() => setEditing("new")}>
+        <button
+          type="button"
+          className="primary"
+          disabled={!data.timezone}
+          title={data.timezone ? undefined : "先在「設定」設定排程的時區"}
+          onClick={() => setEditing("new")}
+        >
           新增排程
         </button>
-        <SelectionActions selection={selection} unit="個" items={actions(chosen, false)} />
-        {data.source && <span className="hint">匯入自 {data.source}</span>}
+        <SelectionActions selection={selection} items={actions(chosen, false)} />
       </div>
+      {!data.timezone && <p className="hint">還沒有設定排程的時區：到「設定」設定之後才能新增排程。</p>}
       <table className="admin-table">
         <thead>
           <tr>
             <SelectAll selection={selection} />
-            <th>名稱</th>
-            <th>頻率</th>
-            <th>工作類型</th>
-            <th>工作</th>
-            <th>執行方式</th>
-            <th>優先順序</th>
-            <th>下次執行</th>
-            <th>狀態</th>
-            <th />
+            <SortHeader sort={sort} column="name">
+              名稱
+            </SortHeader>
+            <th className="row-actions">動作</th>
+            <SortHeader sort={sort} column="frequency">
+              頻率
+            </SortHeader>
+            <SortHeader sort={sort} column="kind">
+              工作類型
+            </SortHeader>
+            <SortHeader sort={sort} column="jobs">
+              工作
+            </SortHeader>
+            <SortHeader sort={sort} column="execution">
+              執行方式
+            </SortHeader>
+            <SortHeader sort={sort} column="next">
+              下次執行
+            </SortHeader>
           </tr>
         </thead>
         <tbody>
-          {data.schedules.map((schedule) => (
-            <tr key={schedule.id} data-schedule={schedule.id} className={selection.has(schedule.id) ? "selected" : ""}>
+          {sort.rows.map((schedule) => (
+            <tr
+              key={schedule.id}
+              data-schedule={schedule.id}
+              data-state={schedule.state === "Active" ? "active" : "disabled"}
+              className={selection.has(schedule.id) ? "selected" : ""}
+            >
               <SelectRow selection={selection} id={schedule.id} name={schedule.name} />
-              <td>
+              <NameCell icon={<Icon name="schedules" />}>
                 <button type="button" className="link name-link" onClick={() => setEditing(schedule)}>
                   {schedule.name}
                 </button>
-              </td>
+                {schedule.state !== "Active" && <span className="tb-tag">已停用</span>}
+              </NameCell>
+              <RowActions name={schedule.name} items={actions([schedule], true)} />
               <td>{schedule.description ?? <span className="error">無法辨識：{schedule.problem}</span>}</td>
               <td>{schedule.kind ? (KIND_NAMES[schedule.kind] ?? schedule.kind) : "萃取更新與訂閱"}</td>
-              <td>
-                {jobs(schedule)}
-                {schedule.subscriptions > 0 && schedule.tasks > 0 && (
-                  <span className="hint">
-                    （萃取 {schedule.tasks}、訂閱 {schedule.subscriptions}）
-                  </span>
-                )}
-              </td>
+              <td title={`萃取更新 ${schedule.tasks}、訂閱 ${schedule.subscriptions}`}>{jobs(schedule)}</td>
               <td>{schedule.execution === "Serial" ? "依序" : "平行"}</td>
-              <td>{schedule.priority ?? 50}</td>
               <td>{schedule.state === "Active" ? when(schedule.next_run, data.timezone) : "—"}</td>
-              <td>{schedule.state === "Active" ? "啟用" : <span className="warn-text">停用</span>}</td>
-              <td className="actions">
-                <RowMenu name={schedule.name} items={actions([schedule], true)} />
-              </td>
             </tr>
           ))}
         </tbody>
@@ -361,38 +396,41 @@ function ScheduleDialog({ schedule, onClose, run }: { schedule: ScheduleItem | n
   };
   return (
     <Modal title={schedule ? `排程「${schedule.name}」` : "新增排程"} onClose={onClose}>
-      <label className="admin-field">
-        名稱
-        <input value={name} onChange={(e) => setName(e.target.value)} />
-      </label>
-      <label className="admin-field">
-        類型
-        <select
-          value={kind}
-          onChange={(e) => setKind(e.target.value)}
-          disabled={schedule !== null && schedule.tasks + schedule.subscriptions > 0}
-        >
-          <option value="Extract">萃取更新</option>
-          <option value="Subscription">訂閱</option>
-        </select>
-      </label>
-      <label className="admin-field">
-        優先順序（1–100，數字小的先執行）
-        <input
-          type="number"
-          min={1}
-          max={100}
-          value={priority}
-          onChange={(e) => setPriority(Number(e.target.value) || 50)}
-        />
-      </label>
-      <label className="admin-field">
-        執行方式
-        <select value={execution} onChange={(e) => setExecution(e.target.value as "Parallel" | "Serial")}>
-          <option value="Parallel">平行：工作可以同時執行（不超過同時執行的上限）</option>
-          <option value="Serial">依序：這個排程的工作一次執行一個</option>
-        </select>
-      </label>
+      {/* 欄位排成兩欄（名稱｜類型、優先順序｜執行方式），與 Tableau Server 的建立排程對話框相同 */}
+      <div className="field-grid">
+        <label className="admin-field">
+          名稱
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="admin-field">
+          類型
+          <select
+            value={kind}
+            onChange={(e) => setKind(e.target.value)}
+            disabled={schedule !== null && schedule.tasks + schedule.subscriptions > 0}
+          >
+            <option value="Extract">萃取更新</option>
+            <option value="Subscription">訂閱</option>
+          </select>
+        </label>
+        <label className="admin-field">
+          優先順序（1–100，數字小的先執行）
+          <input
+            type="number"
+            min={1}
+            max={100}
+            value={priority}
+            onChange={(e) => setPriority(Number(e.target.value) || 50)}
+          />
+        </label>
+        <label className="admin-field">
+          執行方式
+          <select value={execution} onChange={(e) => setExecution(e.target.value as "Parallel" | "Serial")}>
+            <option value="Parallel">平行：工作可以同時執行（不超過同時執行的上限）</option>
+            <option value="Serial">依序：這個排程的工作一次執行一個</option>
+          </select>
+        </label>
+      </div>
       <FrequencyEditor value={frequency} onChange={setFrequency} />
       <div className="dialog-actions">
         <button type="button" className="primary" disabled={!name.trim()} onClick={save}>
@@ -578,7 +616,7 @@ export const TASK_TABS: [TaskTab, string][] = [
 type RunNow = (jobs: { job: string; name: string }[]) => void;
 
 /** 工作：萃取更新、訂閱、資料警示各一個分頁（照 Tableau Server 的 Tasks 頁）。 */
-export function TasksTab({
+function TasksTab({
   data,
   sub,
   go,
@@ -617,7 +655,7 @@ export function TasksTab({
     );
   return (
     <>
-      <nav className="tabs" aria-label="工作的類型">
+      <nav className="tabs underline" aria-label="工作的類型">
         {TASK_TABS.map(([key, label]) => (
           <button
             key={key}
@@ -664,9 +702,21 @@ function ExtractTasks({
   const [removing, setRemoving] = useState<ExtractTaskItem[] | null>(null);
   const [changing, setChanging] = useState<{ what: TaskChange; tasks: ExtractTaskItem[] } | null>(null);
   const tz = data.timezone;
-  const selection = useSelection(data.extract_tasks.map((t) => t.id));
-  const chosen = data.extract_tasks.filter((t) => selection.has(t.id));
   const name = (task: ExtractTaskItem) => task.targets.join("、") || task.label;
+  const sort = useSort(
+    data.extract_tasks,
+    {
+      name,
+      schedule: (t) => t.schedule_name ?? t.schedule,
+      refresh: (t) => (t.refresh === "incremental" ? "增量" : "完整"),
+      priority: (t) => t.priority,
+      last: (t) => t.last_run?.started,
+      next: (t) => (t.suspended ? null : t.next_run),
+    },
+    "name",
+  );
+  const selection = useSelection(sort.rows.map((t) => t.id));
+  const chosen = sort.rows.filter((t) => selection.has(t.id));
   const runnable = (task: ExtractTaskItem) => !task.problem || task.suspended;
   const suspend = (tasks: ExtractTaskItem[], suspended: boolean) =>
     void run(
@@ -708,28 +758,43 @@ function ExtractTasks({
         >
           新增萃取更新
         </button>
-        <SelectionActions selection={selection} unit="個" items={actions(chosen, false)} />
+        <SelectionActions selection={selection} items={actions(chosen, false)} />
       </div>
       <p className="hint">連續失敗 {data.suspend_after} 次的工作會暫停，並寄信給報表的擁有者。</p>
       <table className="admin-table">
         <thead>
           <tr>
             <SelectAll selection={selection} />
-            <th>對象</th>
-            <th>排程</th>
-            <th>更新類型</th>
-            <th>優先順序</th>
-            <th>上次執行</th>
-            <th>下次執行</th>
+            <SortHeader sort={sort} column="name">
+              名稱
+            </SortHeader>
+            <th className="row-actions">動作</th>
+            <SortHeader sort={sort} column="schedule">
+              排程
+            </SortHeader>
+            <SortHeader sort={sort} column="refresh">
+              更新類型
+            </SortHeader>
+            <SortHeader sort={sort} column="priority">
+              優先順序
+            </SortHeader>
+            <SortHeader sort={sort} column="last">
+              上次執行
+            </SortHeader>
+            <SortHeader sort={sort} column="next">
+              下次執行
+            </SortHeader>
             <th>狀態</th>
-            <th />
           </tr>
         </thead>
         <tbody>
-          {data.extract_tasks.map((task) => (
+          {sort.rows.map((task) => (
             <tr key={task.id} data-task={task.id} className={selection.has(task.id) ? "selected" : ""}>
               <SelectRow selection={selection} id={task.id} name={name(task)} />
-              <td>{name(task)}</td>
+              <NameCell icon={<Icon name={task.reports.length > 0 || task.report ? "workbook" : "datasource"} />}>
+                {name(task)}
+              </NameCell>
+              <RowActions name={name(task)} items={actions([task], true)} />
               <td>{task.schedule_name ?? task.schedule}</td>
               <td>{task.refresh === "incremental" ? "增量" : "完整"}</td>
               <td>{task.priority ?? <span className="hint">同排程</span>}</td>
@@ -739,9 +804,6 @@ function ExtractTasks({
               <td>{task.suspended ? "—" : when(task.next_run, tz)}</td>
               <td>
                 <TaskState suspended={task.suspended} failures={task.consecutive_failures} problem={task.problem} />
-              </td>
-              <td className="actions">
-                <RowMenu name={name(task)} items={actions([task], true)} />
               </td>
             </tr>
           ))}
@@ -865,10 +927,22 @@ function SubscriptionTasks({
   const [removing, setRemoving] = useState<SubscriptionItem[] | null>(null);
   const [moving, setMoving] = useState<SubscriptionItem[] | null>(null);
   const tz = data.timezone;
-  const selection = useSelection(data.subscriptions.map((s) => s.id));
-  const chosen = data.subscriptions.filter((s) => selection.has(s.id));
   const schedules = data.schedules.filter((s) => s.kind !== "Extract");
   const name = (sub: SubscriptionItem) => `${sub.user}：${sub.subject}`;
+  const sort = useSort(
+    data.subscriptions,
+    {
+      subject: (s) => s.subject,
+      user: (s) => s.user,
+      content: (s) => `${s.report_name ?? ""}／${s.view ?? ""}`,
+      schedule: (s) => s.schedule_name ?? s.schedule,
+      last: (s) => s.last_run?.started,
+      next: (s) => (s.suspended ? null : s.next_run),
+    },
+    "subject",
+  );
+  const selection = useSelection(sort.rows.map((s) => s.id));
+  const chosen = sort.rows.filter((s) => selection.has(s.id));
   const runnable = (sub: SubscriptionItem) => !sub.problem || sub.suspended;
   const suspend = (subs: SubscriptionItem[], suspended: boolean) =>
     void run(
@@ -900,7 +974,7 @@ function SubscriptionTasks({
   return (
     <>
       <div className="admin-actions">
-        <SelectionActions selection={selection} unit="個" items={actions(chosen, false)} />
+        <SelectionActions selection={selection} items={actions(chosen, false)} />
       </div>
       <p className="hint">
         使用者在檢視器的「訂閱」中訂閱；連續失敗 {data.suspend_after} 次的訂閱會暫停，並寄信給訂閱者。
@@ -909,21 +983,34 @@ function SubscriptionTasks({
         <thead>
           <tr>
             <SelectAll selection={selection} />
-            <th>主旨</th>
-            <th>訂閱者</th>
-            <th>內容</th>
-            <th>排程</th>
-            <th>上次寄送</th>
-            <th>下次寄送</th>
+            <SortHeader sort={sort} column="subject">
+              主旨
+            </SortHeader>
+            <th className="row-actions">動作</th>
+            <SortHeader sort={sort} column="user">
+              訂閱者
+            </SortHeader>
+            <SortHeader sort={sort} column="content">
+              內容
+            </SortHeader>
+            <SortHeader sort={sort} column="schedule">
+              排程
+            </SortHeader>
+            <SortHeader sort={sort} column="last">
+              上次寄送
+            </SortHeader>
+            <SortHeader sort={sort} column="next">
+              下次寄送
+            </SortHeader>
             <th>狀態</th>
-            <th />
           </tr>
         </thead>
         <tbody>
-          {data.subscriptions.map((sub) => (
+          {sort.rows.map((sub) => (
             <tr key={sub.id} data-subscription={sub.id} className={selection.has(sub.id) ? "selected" : ""}>
               <SelectRow selection={selection} id={sub.id} name={name(sub)} />
-              <td>{sub.subject}</td>
+              <NameCell icon={<Icon name="mail" />}>{sub.subject}</NameCell>
+              <RowActions name={name(sub)} items={actions([sub], true)} />
               <td>{sub.user}</td>
               <td>
                 {sub.report_name ?? "—"}
@@ -940,9 +1027,6 @@ function SubscriptionTasks({
                   failures={sub.consecutive_failures}
                   problem={sub.suspended ? null : sub.problem}
                 />
-              </td>
-              <td className="actions">
-                <RowMenu name={name(sub)} items={actions([sub], true)} />
               </td>
             </tr>
           ))}
@@ -1226,21 +1310,46 @@ export function SubscriptionDialog({
   );
 }
 
-// ------------------------------------------------------------ 背景工作
+// ------------------------------------------------------------ 作業
 
 const JOB_KINDS: [string, string][] = [
   ["extract", "萃取更新"],
   ["subscription", "訂閱"],
   ["alert", "資料警示"],
 ];
+const JOB_SORTS: [string, string][] = [
+  ["started:desc", "開始時間（新到舊）"],
+  ["started:asc", "開始時間（舊到新）"],
+  ["run:desc", "執行時間（長到短）"],
+  ["queue:desc", "等候時間（長到短）"],
+];
 
-/** 背景工作：排程器執行過的工作（萃取更新、訂閱、資料警示的檢查），可以依工作、類型與結果篩選。 */
-export function RunsTab({ data, job, setJob }: { data: ScheduleOverview; job: string; setJob: (job: string) => void }) {
+function seconds(from: string, to: string): number | null {
+  const span = (Date.parse(to) - Date.parse(from)) / 1000;
+  return Number.isFinite(span) ? Math.max(0, span) : null;
+}
+
+function span(value: number | null): string {
+  if (value === null) return "—";
+  if (value < 60) return `${Math.round(value)} 秒`;
+  return `${(value / 60).toFixed(1)} 分`;
+}
+
+/**
+ * 作業（Tableau Server 的 Jobs 頁）：排程器執行過的萃取更新、訂閱與資料警示的檢查。上面是完成與失敗的數量，
+ * 右上的篩選按鈕打開篩選面板（工作、狀態、工作類型），欄名與「排序依據」都可以排序。
+ */
+export function JobsTab({ data, job, setJob }: { data: ScheduleOverview; job: string; setJob: (job: string) => void }) {
   const [runs, setRuns] = useState<RunItem[] | null>(null);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [kind, setKind] = useState("");
+  // 站台狀態頁的「萃取的背景工作」「非萃取的背景工作」帶著 ?type= 過來
+  const [kind, setKind] = useState(() => {
+    const asked = new URLSearchParams(window.location.search).get("type") ?? "";
+    return asked === "other" || JOB_KINDS.some(([key]) => key === asked) ? asked : "";
+  });
   const [status, setStatus] = useState("");
+  const [filtering, setFiltering] = useState(job !== "" || kind !== "");
   const load = useCallback(() => {
     scheduleApi
       .runs(job || undefined)
@@ -1265,106 +1374,238 @@ export function RunsTab({ data, job, setJob }: { data: ScheduleOverview; job: st
     ]),
   ]);
   const kindOf = (id: string) => id.split(":", 1)[0];
+  const kindName = (id: string) => JOB_KINDS.find(([key]) => key === kindOf(id))?.[1] ?? "工作";
   /** 清單上的名稱；工作已經刪除時只知道類型。 */
-  const label = (id: string) =>
-    labels.get(id) ?? `${JOB_KINDS.find(([key]) => key === kindOf(id))?.[1] ?? "工作"}（已經刪除）`;
-  const listed = (runs ?? []).filter((item) => !kind || kindOf(item.job) === kind);
+  const label = (id: string) => labels.get(id) ?? `${kindName(id)}（已經刪除）`;
+  /** 名稱去掉前面的類型（類型另外有一欄）。 */
+  const subject = (id: string) => label(id).replace(/^(萃取更新：|訂閱|資料警示)/, "");
+  const listed = (runs ?? []).filter(
+    (item) => !kind || (kind === "other" ? kindOf(item.job) !== "extract" : kindOf(item.job) === kind),
+  );
   const failed = listed.filter((item) => item.status !== "ok").length;
-  const shown = listed.filter((item) => !status || (status === "ok") === (item.status === "ok"));
+  const sort = useSort(
+    listed.filter((item) => !status || (status === "ok") === (item.status === "ok")),
+    {
+      status: (item) => (item.status === "ok" ? "完成" : "失敗"),
+      kind: (item) => kindName(item.job),
+      name: (item) => subject(item.job),
+      trigger: (item) => (item.trigger === "manual" ? "立即執行" : "排程"),
+      started: (item) => item.started,
+      run: (item) => seconds(item.started, item.finished),
+      queue: (item) => seconds(item.due, item.started),
+    },
+    "started",
+    true,
+  );
+  const sorting = `${sort.column}:${sort.descending ? "desc" : "asc"}`;
   return (
     <section className="admin-section">
-      <div className="admin-actions">
-        <select aria-label="工作" value={job} onChange={(e) => setJob(e.target.value)}>
-          <option value="">全部的工作</option>
-          {job && !labels.has(job) && <option value={job}>{label(job)}</option>}
-          {[...labels].map(([id, text]) => (
-            <option key={id} value={id}>
-              {text}
-            </option>
-          ))}
-        </select>
-        <select aria-label="工作的類型" value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="">全部的類型</option>
-          {JOB_KINDS.map(([key, text]) => (
-            <option key={key} value={key}>
-              {text}
-            </option>
-          ))}
-        </select>
-        <span className="run-filter" role="group" aria-label="結果">
-          {(
-            [
-              ["", `全部 ${listed.length}`],
-              ["ok", `成功 ${listed.length - failed}`],
-              ["failed", `失敗 ${failed}`],
-            ] as [string, string][]
-          ).map(([key, text]) => (
-            <button
-              key={key}
-              type="button"
-              className={[key === status ? "active" : "", key].filter(Boolean).join(" ")}
-              aria-pressed={key === status}
-              onClick={() => setStatus(key)}
-            >
-              {text}
-            </button>
-          ))}
+      <p className="job-summary">
+        <span data-count="failed">
+          失敗的作業：<strong>{failed}</strong>
         </span>
-        <button type="button" onClick={load}>
+        <span data-count="ok">
+          完成的作業：<strong>{listed.length - failed}</strong>
+        </span>
+        <span data-count="queued">
+          排隊中：<strong>{data.scheduler.queued.length}</strong>
+        </span>
+      </p>
+      <div className="admin-actions">
+        <button type="button" className="text-button" onClick={load}>
           重新整理
         </button>
+        <span className="admin-filters">
+          <label className="sort-by">
+            排序依據
+            <select
+              aria-label="排序依據"
+              value={sorting}
+              onChange={(e) => {
+                const [column, direction] = e.target.value.split(":");
+                sort.set(column, direction === "desc");
+              }}
+            >
+              {!JOB_SORTS.some(([key]) => key === sorting) && <option value={sorting}>欄名</option>}
+              {JOB_SORTS.map(([key, text]) => (
+                <option key={key} value={key}>
+                  {text}
+                </option>
+              ))}
+            </select>
+          </label>
+          <FilterButton
+            open={filtering}
+            active={job !== "" || kind !== "" || status !== ""}
+            onToggle={() => setFiltering(!filtering)}
+          />
+        </span>
       </div>
       {error && <p className="error">{error}</p>}
-      {runs && (
-        <table className="admin-table">
-          <thead>
-            <tr>
-              <th>開始</th>
-              <th>結束</th>
-              <th>工作</th>
-              <th>觸發</th>
-              <th>結果</th>
-              <th>說明</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((item, index) => (
-              <tr key={index} data-run={item.job} className={item.status === "ok" ? "" : "failed-row"}>
-                <td>{when(item.started, data.timezone)}</td>
-                <td>{when(item.finished, data.timezone)}</td>
-                <td>{label(item.job)}</td>
-                <td>{item.trigger === "manual" ? `立即執行（${item.requested_by ?? "—"}）` : "排程"}</td>
-                <td className={item.status === "ok" ? "run-ok" : "run-failed"}>
-                  {item.status === "ok" ? "成功" : "失敗"}
-                </td>
-                <td className="run-detail">{item.detail}</td>
+      <FilterLayout
+        open={filtering}
+        panel={
+          <>
+            <label>
+              工作
+              <select aria-label="工作" value={job} onChange={(e) => setJob(e.target.value)}>
+                <option value="">任何工作</option>
+                {job && !labels.has(job) && <option value={job}>{label(job)}</option>}
+                {[...labels].map(([id, text]) => (
+                  <option key={id} value={id}>
+                    {text}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <h3>進階篩選</h3>
+            <label>
+              狀態
+              <select aria-label="狀態" value={status} onChange={(e) => setStatus(e.target.value)}>
+                <option value="">任何狀態</option>
+                <option value="ok">完成</option>
+                <option value="failed">失敗</option>
+              </select>
+            </label>
+            <label>
+              工作類型
+              <select aria-label="工作的類型" value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="">任何類型</option>
+                {JOB_KINDS.map(([key, text]) => (
+                  <option key={key} value={key}>
+                    {text}
+                  </option>
+                ))}
+                <option value="other">非萃取（訂閱與資料警示）</option>
+              </select>
+            </label>
+          </>
+        }
+      >
+        {runs && (
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <SortHeader sort={sort} column="status">
+                  狀態
+                </SortHeader>
+                <SortHeader sort={sort} column="kind">
+                  工作類型
+                </SortHeader>
+                <SortHeader sort={sort} column="name">
+                  工作
+                </SortHeader>
+                <SortHeader sort={sort} column="trigger">
+                  觸發
+                </SortHeader>
+                <SortHeader sort={sort} column="started">
+                  開始時間
+                </SortHeader>
+                <SortHeader sort={sort} column="run">
+                  執行時間
+                </SortHeader>
+                <SortHeader sort={sort} column="queue">
+                  等候時間
+                </SortHeader>
+                <th>說明</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {runs && shown.length === 0 && (
-        <p className="hint">{runs.length === 0 ? "還沒有執行紀錄。" : "沒有符合的紀錄。"}</p>
-      )}
-      {runs && runs.length >= 200 && <p className="hint">只列出最近的 200 筆。</p>}
+            </thead>
+            <tbody>
+              {sort.rows.map((item, index) => (
+                <tr key={index} data-run={item.job} data-status={item.status}>
+                  <td className={`nowrap ${item.status === "ok" ? "run-ok" : "run-failed"}`}>
+                    <span className="job-status" aria-hidden="true">
+                      {item.status === "ok" ? "✓" : "✕"}
+                    </span>
+                    {item.status === "ok" ? "完成" : "失敗"}
+                  </td>
+                  <td className="nowrap">{kindName(item.job)}</td>
+                  <td title={label(item.job)}>{subject(item.job)}</td>
+                  <td className="nowrap">
+                    {item.trigger === "manual" ? `立即執行（${item.requested_by ?? "—"}）` : "排程"}
+                  </td>
+                  <td className="nowrap">{when(item.started, data.timezone)}</td>
+                  <td className="nowrap">{span(seconds(item.started, item.finished))}</td>
+                  <td className="nowrap">{span(seconds(item.due, item.started))}</td>
+                  <td className="run-detail">{item.detail}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {runs && sort.rows.length === 0 && (
+          <p className="hint">{runs.length === 0 ? "還沒有執行過的作業。" : "沒有符合的作業。"}</p>
+        )}
+        {runs && runs.length >= 200 && <p className="hint">只列出最近的 200 筆。</p>}
+      </FilterLayout>
     </section>
   );
 }
 
-/** 站台管理中排程相關的分頁：共用排程資料與背景工作的篩選。 */
+// ------------------------------------------------------------ 設定
+
+/** 設定（Tableau Server 的站台設定頁）：站台的來源、排程的時區、同時執行的上限與排程器的狀態。 */
+function SettingsTab({
+  data,
+  run,
+  source,
+  updated,
+}: {
+  data: ScheduleOverview;
+  run: Run;
+  source: string;
+  updated: string;
+}) {
+  return (
+    <section className="admin-section settings">
+      <h2>一般</h2>
+      <dl className="settings-list">
+        <dt>站台的來源</dt>
+        <dd>{source || "—"}</dd>
+        <dt>最後修改</dt>
+        <dd>{updated || "—"}</dd>
+        {data.source && (
+          <>
+            <dt>排程的來源</dt>
+            <dd>匯入自 {data.source}</dd>
+          </>
+        )}
+      </dl>
+      <h2>排程與背景工作</h2>
+      <h3>萃取更新與訂閱的時區</h3>
+      <TimezoneRow data={data} run={run} />
+      <h3>同時執行的工作數</h3>
+      <WorkersRow data={data} run={run} />
+      <h3>排程器</h3>
+      <SchedulerBanner data={data} />
+    </section>
+  );
+}
+
+/** 站台管理中排程相關的頁面（排程、工作、作業、設定）：共用排程資料與作業頁選的工作。 */
 export function ScheduleTabs({
   tab,
   sub = "extracts",
   go,
   notify,
+  onCount,
+  source = "",
+  updated = "",
 }: {
-  tab: "schedules" | "tasks" | "runs";
+  tab: "schedules" | "tasks" | "jobs" | "settings";
   sub?: TaskTab;
   go: (to: string) => void;
   notify: (notice: string | null, error: string | null) => void;
+  onCount?: (schedules: number) => void;
+  source?: string;
+  updated?: string;
 }) {
   const { data, error, reload } = useSchedules();
   const [job, setJob] = useState("");
+  const count = data?.schedules.length;
+  useEffect(() => {
+    if (count !== undefined) onCount?.(count);
+  }, [count, onCount]);
   const run: Run = useCallback(
     async (work, done) => {
       try {
@@ -1384,6 +1625,7 @@ export function ScheduleTabs({
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p>載入中…</p>;
   if (tab === "schedules") return <SchedulesTab data={data} run={run} />;
+  if (tab === "settings") return <SettingsTab data={data} run={run} source={source} updated={updated} />;
   if (tab === "tasks")
     return (
       <TasksTab
@@ -1393,9 +1635,9 @@ export function ScheduleTabs({
         run={run}
         showRuns={(id) => {
           setJob(id);
-          go("/admin/status/runs");
+          go("/admin/jobs");
         }}
       />
     );
-  return <RunsTab data={data} job={job} setJob={setJob} />;
+  return <JobsTab data={data} job={job} setJob={setJob} />;
 }

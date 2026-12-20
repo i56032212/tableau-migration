@@ -576,69 +576,137 @@ textarea.formula { width: 100%; font-family: ui-monospace, "Cascadia Mono", Menl
   min-width: 28px;
 }
 
-/* 站台管理 */
-.admin-shell { display: flex; align-items: stretch; min-height: 100vh; }
-.admin-nav { flex: none; position: sticky; top: 0; align-self: flex-start; display: flex; flex-direction: column; gap: 2px; width: 196px; min-height: 100vh; padding: 14px 0; background: var(--panel); border-right: 1px solid var(--line); }
-.admin-nav a { display: block; padding: 7px 16px 7px 13px; border-left: 3px solid transparent; color: var(--ink); font-size: 14px; }
-.admin-nav a:hover { background: #f3f5f8; text-decoration: none; }
-.admin-nav a.active { border-left-color: var(--accent); background: #eef4fb; color: var(--accent); font-weight: 600; }
-.admin-nav a.admin-nav-back { margin-bottom: 6px; color: var(--accent); font-size: 13px; }
-.admin-nav-title { padding: 6px 16px 4px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
-.admin-nav-note { margin: auto 0 0; padding: 12px 16px 0; font-size: 12px; }
-.admin-main { flex: 1; min-width: 0; max-width: 1320px; padding: 20px 24px 40px; }
-.admin-main h1 { margin: 0 0 12px; font-size: 22px; font-weight: 600; }
-.admin-count { margin-left: 8px; font-size: 14px; font-weight: 400; color: var(--muted); }
-.admin .tabs { margin-top: 12px; }
+/* 站台管理：版面照 Tableau Server（左邊淺灰的導覽列、上方的搜尋與登入者、白底的清單） */
+.admin-shell { --tb-nav: #f4f4f4; --tb-rule: #e3e3e3; --tb-navy: #1c3d5a; --tb-link: #1a699e; --tb-select: #dbe9f5; display: flex; align-items: stretch; min-height: 100vh; background: var(--panel); }
+.admin-nav { flex: none; position: sticky; top: 0; align-self: flex-start; display: flex; flex-direction: column; width: 208px; height: 100vh; overflow-y: auto; padding: 0 0 12px; background: var(--tb-nav); border-right: 1px solid var(--tb-rule); }
+.admin-nav a { display: flex; align-items: center; gap: 12px; padding: 8px 16px 8px 17px; border-left: 3px solid transparent; color: var(--ink); font-size: 14px; white-space: nowrap; }
+.admin-nav a:hover { background: #e9e9e9; text-decoration: none; }
+.admin-nav a.active { border-left-color: var(--tb-navy); background: #e1e1e1; font-weight: 600; }
+.admin-nav hr { width: calc(100% - 32px); margin: 8px 16px; border: 0; border-top: 1px solid #d4d4d4; }
+.admin-nav .nav-collapse { align-self: flex-end; margin: 4px 6px 0; padding: 0 8px; border: 0; background: none; color: var(--muted); font-size: 20px; line-height: 24px; cursor: pointer; }
+.admin-nav .nav-collapse:hover { color: var(--ink); }
+.admin-nav .nav-brand { display: flex; justify-content: center; padding: 2px 0 14px; }
+/* 站台的標記：四個方塊（自己畫的，不是 Tableau 的商標） */
+.nav-mark { width: 26px; height: 26px; background: linear-gradient(var(--tb-navy), var(--tb-navy)) 0 0 / 11px 11px no-repeat, linear-gradient(#5b8db8, #5b8db8) 100% 0 / 11px 11px no-repeat, linear-gradient(#5b8db8, #5b8db8) 0 100% / 11px 11px no-repeat, linear-gradient(#e08a3c, #e08a3c) 100% 100% / 11px 11px no-repeat; }
+.tb-icon { flex: none; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.admin-shell.collapsed .admin-nav { width: 52px; }
+.admin-shell.collapsed .admin-nav .nav-label { display: none; }
+.admin-shell.collapsed .admin-nav .nav-collapse { align-self: center; margin: 4px 0 0; }
+.admin-shell.collapsed .admin-nav hr { width: calc(100% - 16px); margin: 8px; }
+.admin-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.admin-topbar { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 48px; padding: 0 24px; border-bottom: 1px solid var(--tb-rule); font-size: 13px; }
+.topbar-search { display: inline-flex; align-items: center; gap: 6px; width: min(280px, 50vw); padding: 0 8px; border: 1px solid #c9c9c9; border-radius: 2px; color: var(--muted); }
+.topbar-search:focus-within { border-color: var(--tb-link); }
+.topbar-search input { flex: 1; min-width: 0; border: 0; outline: none; background: none; padding: 5px 0; font: inherit; color: var(--ink); }
+.topbar-user, .admin-topbar .userbar { display: inline-flex; align-items: center; gap: 8px; }
+.admin-main { flex: 1; min-width: 0; padding: 14px 24px 40px; }
+.admin-main h1 { margin: 0 0 10px; font-size: 24px; font-weight: 300; }
+.admin-crumb { margin: 0 0 2px; font-size: 13px; color: var(--muted); }
+.admin-count { margin-left: 10px; font-size: 13px; font-weight: 400; color: var(--muted); }
+.admin a, .admin button.link { color: var(--tb-link); }
+.admin .tabs { margin-top: 4px; }
 .admin .tabs .tab-count { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--muted); }
+/* 底線樣式的分頁（Tableau Server 內容頁的分頁） */
+.tabs.underline { gap: 20px; border-bottom: 1px solid var(--tb-rule); }
+.admin .tabs.underline button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 6px 2px; font-size: 14px; color: var(--ink); }
+.admin .tabs.underline button:hover { border-bottom-color: #c9c9c9; }
+.admin .tabs.underline button.active { border-bottom-color: var(--tb-navy); font-weight: 600; }
 .admin > .error, .admin > .success { margin: 8px 0; }
-.admin-section { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 12px; overflow-x: auto; }
-.tabs + .admin-section { border-top: none; border-radius: 0 0 4px 4px; }
+.admin-section { padding: 10px 0 0; overflow-x: auto; }
 .admin-section > p.hint { margin: 0 0 10px; }
+.admin-section h2 { margin: 18px 0 6px; font-size: 16px; font-weight: 600; }
+.admin-section h2:first-child { margin-top: 0; }
 .admin-filters { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .admin-actions select { font: inherit; font-size: 13px; padding: 3px 6px; }
-/* 清單的勾選、「動作」選單與每一列的「…」選單 */
+/* 清單上方的工具列：外框的「新增」按鈕、文字按鈕（全選、清除全部、動作）與選取的數量 */
+.admin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-height: 30px; margin-bottom: 6px; }
+.admin-actions input[type="search"] { font: inherit; font-size: 13px; padding: 4px 6px; min-width: min(240px, 60vw); }
+.admin-actions > button:not(.primary):not(.menu-button):not(.link):not(.text-button):not(.filter-button) { background: var(--panel); border: 1px solid #b5b5b5; border-radius: 2px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
+.admin-actions > button.primary { margin-right: 6px; background: var(--panel); border: 1px solid #8a8a8a; border-radius: 2px; color: var(--ink); font-size: 13px; padding: 4px 14px; }
+.admin-actions > button.primary:hover:not(:disabled) { background: #f0f0f0; }
+.admin-actions > label { font-size: 14px; }
+.admin-actions .caret { margin-left: 6px; font-size: 10px; }
+.text-button { border: 0; border-radius: 2px; background: none; padding: 4px 8px; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.text-button:hover, .text-button[aria-expanded="true"] { background: #ebebeb; }
+.selection-count { font-size: 13px; color: var(--muted); }
+.selection-count:not(:empty) { margin: 0 6px 0 10px; }
+.sort-by { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.filter-button { display: inline-flex; align-items: center; justify-content: center; position: relative; width: 30px; height: 28px; border: 1px solid transparent; border-radius: 2px; background: none; color: var(--ink); cursor: pointer; }
+.filter-button:hover { background: #ebebeb; }
+.filter-button.open { background: #e1e1e1; }
+.filter-button.active::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--tb-link); }
+/* 清單與右邊的篩選面板 */
+.filter-layout { display: flex; align-items: flex-start; }
+.filter-main { flex: 1; min-width: 0; overflow-x: auto; }
+.filter-panel { flex: none; display: flex; flex-direction: column; gap: 10px; width: 232px; margin-left: 16px; padding: 12px 14px 16px; border: 1px solid var(--tb-rule); background: #fafafa; font-size: 13px; }
+.filter-panel h3 { margin: 6px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.filter-panel label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
+.filter-panel input, .filter-panel select { font: inherit; padding: 4px 6px; border: 1px solid #c9c9c9; border-radius: 2px; background: var(--panel); color: var(--ink); min-width: 0; }
+/* 清單：橫線分隔、勾選、名稱前面的圖示、名稱後面的「…」、可以排序的欄名 */
+.admin-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.admin-table th, .admin-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--tb-rule, var(--line)); vertical-align: middle; }
+.admin-table th { color: #5f6670; font-weight: 400; white-space: nowrap; }
+.admin-table tbody tr:hover td { background: #f6f6f6; }
 .admin-table .select-cell { width: 28px; padding-right: 0; }
 .admin-table .select-cell input { margin: 0; vertical-align: middle; }
-.admin-table tr.selected td { background: #eef4fb; }
-.admin-table button.name-link { font-size: 13px; text-align: left; }
+.admin-table tr.selected td, .admin-table tbody tr.selected:hover td { background: var(--tb-select, #eef4fb); }
+.admin-table button.name-link { font-size: 13px; text-align: left; white-space: nowrap; }
+.admin-table .row-actions { width: 44px; padding-left: 0; padding-right: 0; text-align: center; white-space: nowrap; }
+.admin-table .name-wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.admin-table .name-wrap > .tb-icon { color: #5f6670; }
+.sort-header { display: inline-flex; align-items: center; gap: 3px; border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.sort-header:hover { color: var(--ink); }
+.sort-header.active { color: var(--ink); }
+.sort-arrow:empty { display: none; }
+.tb-badge { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--tb-navy, #1c3d5a); color: #fff; font-size: 10px; font-weight: 600; letter-spacing: 0; }
+.tb-badge.square { border-radius: 3px; }
+.tb-tag { margin-left: 8px; padding: 0 6px; border: 1px solid #c9c9c9; border-radius: 8px; font-size: 11px; color: var(--muted); }
 .menu-button { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
 .menu-button:disabled { color: #a3a9b3; cursor: default; }
 .menu-button[aria-expanded="true"] { border-color: var(--accent); }
-.row-menu-button { background: none; border: 1px solid transparent; border-radius: 4px; padding: 0 8px; line-height: 20px; cursor: pointer; font-weight: 700; letter-spacing: 1px; color: var(--muted); }
-.row-menu-button:hover, .row-menu-button[aria-expanded="true"] { border-color: var(--line); background: var(--panel); color: var(--ink); }
-.list-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 168px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); }
-.list-menu [role="menuitem"] { border: 0; border-radius: 3px; background: none; padding: 5px 10px; text-align: left; white-space: nowrap; cursor: pointer; font-size: 13px; color: var(--ink); }
-.list-menu [role="menuitem"]:hover:not(:disabled), .list-menu [role="menuitem"]:focus-visible { background: #eef4fb; outline: none; }
+.row-menu-button { background: none; border: 1px solid transparent; border-radius: 2px; padding: 0 8px; line-height: 20px; cursor: pointer; font-weight: 700; letter-spacing: 1px; color: #5f6670; }
+.row-menu-button:hover, .row-menu-button[aria-expanded="true"] { background: #e1e1e1; color: var(--ink); }
+.list-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 168px; padding: 4px 0; background: var(--panel); border: 1px solid #c9c9c9; border-radius: 2px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18); }
+.list-menu [role="menuitem"] { border: 0; background: none; padding: 6px 16px; text-align: left; white-space: nowrap; cursor: pointer; font-size: 13px; color: var(--ink); }
+.list-menu [role="menuitem"]:hover:not(:disabled), .list-menu [role="menuitem"]:focus-visible { background: #ebebeb; outline: none; }
 .list-menu [role="menuitem"]:disabled { color: #a3a9b3; cursor: default; }
 .list-menu [role="menuitem"].danger:not(:disabled) { color: var(--error); }
-.list-menu [role="menuitem"].divided { margin-top: 3px; padding-top: 7px; border-top: 1px solid var(--line); border-radius: 0 0 3px 3px; }
-.run-filter { display: inline-flex; }
-.run-filter button { margin-left: -1px; border: 1px solid var(--line); background: var(--panel); padding: 3px 10px; cursor: pointer; font-size: 13px; }
-.run-filter button:first-child { margin-left: 0; border-radius: 4px 0 0 4px; }
-.run-filter button:last-child { border-radius: 0 4px 4px 0; }
-.run-filter button.active { position: relative; background: var(--accent); border-color: var(--accent); color: #fff; }
+.list-menu [role="menuitem"].divided { margin-top: 3px; padding-top: 7px; border-top: 1px solid var(--line); }
+/* 作業頁：完成與失敗的數量、每一列的狀態 */
+.job-summary { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 0 0 8px; font-size: 13px; color: #5f6670; }
+.job-summary strong { font-size: 16px; font-weight: 600; color: var(--ink); }
+.job-status { display: inline-block; width: 16px; font-weight: 700; }
+.admin-table td.nowrap { white-space: nowrap; }
+/* 設定頁 */
+.settings-list { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 6px; font-size: 14px; }
+.settings-list dt { color: var(--muted); }
+.settings-list dd { margin: 0; }
+.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.field-grid .admin-field { min-width: 0; }
+.field-grid .admin-field input, .field-grid .admin-field select { min-width: 0; }
+@media (max-width: 520px) { .field-grid { grid-template-columns: 1fr; } }
+/* 對話框的按鈕靠右，主要的按鈕在最右邊（Tableau Server 的對話框） */
+.admin .dialog-actions { flex-direction: row-reverse; }
+.admin .modal { border-radius: 3px; }
+.admin .modal header .close { color: var(--muted); }
 @media (max-width: 760px) {
   .admin-shell { flex-direction: column; }
-  .admin-nav { position: static; align-self: stretch; flex-direction: row; flex-wrap: wrap; align-items: center; width: auto; min-height: 0; padding: 6px 8px; border-right: none; border-bottom: 1px solid var(--line); }
-  .admin-nav a { padding: 6px 10px; border-left: none; border-bottom: 3px solid transparent; }
-  .admin-nav a.active { border-bottom-color: var(--accent); }
-  .admin-nav a.admin-nav-back { margin-bottom: 0; }
-  .admin-nav-title, .admin-nav-note { display: none; }
+  .admin-nav { position: static; align-self: stretch; flex-direction: row; flex-wrap: wrap; align-items: center; width: auto; height: auto; padding: 4px 8px; border-right: none; border-bottom: 1px solid var(--tb-rule); }
+  .admin-nav a { gap: 6px; padding: 6px 8px; border-left: none; border-bottom: 3px solid transparent; }
+  .admin-nav a.active { border-bottom-color: var(--tb-navy); }
+  .admin-nav hr, .admin-nav .nav-collapse, .admin-nav .nav-brand { display: none; }
+  .admin-shell.collapsed .admin-nav { width: auto; }
+  .admin-shell.collapsed .admin-nav .nav-label { display: inline; }
+  .admin-topbar { padding: 0 12px; }
   .admin-main { padding: 12px; }
+  .filter-layout { flex-direction: column-reverse; }
+  .filter-panel { width: auto; align-self: stretch; margin: 0 0 10px; }
 }
-.admin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
-.admin-actions input[type="search"] { font: inherit; font-size: 13px; padding: 4px 6px; min-width: min(240px, 60vw); }
-.admin-actions > button:not(.primary):not(.menu-button):not(.link) { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
-.admin-actions > button.primary { font-size: 13px; padding: 4px 12px; }
-.admin-actions > label { font-size: 14px; }
 .admin-section > p { font-size: 14px; margin: 6px 0 10px; }
 .admin .tabs button { font-size: 14px; padding: 5px 14px; }
-.admin-table { border-collapse: collapse; width: 100%; font-size: 13px; }
-.admin-table th, .admin-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-.admin-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 .admin-table td.actions { white-space: nowrap; text-align: right; }
 .admin-table td.actions > * + * { margin-left: 8px; }
-.admin-table tr.project-row td { background: #f8fafc; }
+.admin-table tr.project-row td { background: #f8f8f8; }
 .modal.wide:has(.admin-table.permissions) { width: min(1280px, 100%); }
 .admin-table.permissions th { font-size: 12px; text-align: center; white-space: normal; line-height: 1.25; min-width: 52px; }
 .admin-table.permissions th:first-child { text-align: left; }
@@ -663,7 +731,6 @@ button.danger-link { color: var(--error); }
 .warn-text { color: var(--warn); }
 .run-ok { color: #166534; }
 .run-failed { color: var(--error); }
-.admin-table tr.failed-row td { background: #fef2f2; }
 .admin-table td.run-detail { max-width: 520px; overflow-wrap: anywhere; color: var(--muted); }
 fieldset.frequency { border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 8px; }
 fieldset.frequency legend { font-size: 13px; padding: 0 4px; }
@@ -673,7 +740,8 @@ fieldset.frequency input[type="time"] { font: inherit; padding: 2px 4px; }
 .publish-form .row { display: flex; gap: 12px; flex-wrap: wrap; }
 .publish-form .row label { flex-direction: row; align-items: center; }
 .publish-form textarea, .publish-form input:not([type]), .publish-form select { font: inherit; padding: 3px 6px; }
-.admin-section.standalone { border-top: 1px solid var(--line); border-radius: 4px; margin-top: 12px; }
+/* 站台管理以外的頁面（資料源、我的訂閱）上的清單：有外框的面板 */
+.admin-section.standalone { margin-top: 12px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
 /* 檢視者的工具：復原、自訂檢視、留言、我的最愛、下載資料 */
 .toolbar .history { display: inline-flex; gap: 2px; }
 .toolbar .history button { min-width: 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; cursor: pointer; font: inherit; font-size: 13px; }

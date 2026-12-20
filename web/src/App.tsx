@@ -413,7 +413,8 @@ function Home({ me, search: locationSearch }: { me: Me; search: string }) {
   const [favorites, setFavorites] = useState<FavoriteItem[] | null>(null);
   const [recents, setRecents] = useState<RecentItem[] | null>(null);
   const [sources, setSources] = useState<number | null>(null);
-  const [search, setSearch] = useState("");
+  // 站台管理上方的搜尋框帶著 ?q= 過來
+  const [search, setSearch] = useState(() => new URLSearchParams(locationSearch).get("q") ?? "");
   const desktop = me.mode === "desktop";
   useEffect(() => {
     api
@@ -517,7 +518,8 @@ function Home({ me, search: locationSearch }: { me: Me; search: string }) {
       </div>
       {desktop && <ServerPanel onOpenFromServer={() => openDialog({ kind: "open-server" })} />}
       {error && <p className="error">無法連到查詢服務：{error}</p>}
-      {workbooks && workbooks.length > 0 && (
+      {/* 有搜尋的字時一定顯示搜尋框（從站台管理的搜尋過來、而這個人沒有報表時也要能清掉） */}
+      {workbooks && (workbooks.length > 0 || query !== "") && (
         <div className="home-search">
           <input
             type="search"

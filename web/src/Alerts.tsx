@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { forEach, type MenuItem, RowMenu, SelectAll, SelectionActions, SelectRow, useSelection } from "./adminList";
+import {
+  forEach,
+  Icon,
+  type MenuItem,
+  NameCell,
+  RowActions,
+  SelectAll,
+  SelectionActions,
+  SelectRow,
+  useSelection,
+} from "./adminList";
 import { ConfirmDialog } from "./dialogs";
 import { alertApi, type AlertItem, type AlertOptions, when } from "./schedules";
 import { Modal } from "./Server";
@@ -335,7 +345,6 @@ export function AlertsTable({
         <div className="admin-actions">
           <SelectionActions
             selection={selection}
-            unit="個"
             items={actions(
               alerts.filter((a) => selection.has(a.id)),
               false,
@@ -348,13 +357,14 @@ export function AlertsTable({
           <tr>
             {admin && <SelectAll selection={selection} />}
             <th>條件</th>
+            {admin && <th className="row-actions">動作</th>}
             <th>報表</th>
             {admin && <th>擁有者</th>}
             <th>收件人</th>
             <th>頻率</th>
             <th>上次檢查</th>
             <th>狀態</th>
-            <th />
+            {!admin && <th />}
           </tr>
         </thead>
         <tbody>
@@ -363,7 +373,14 @@ export function AlertsTable({
             return (
               <tr key={alert.id} data-alert={alert.id} className={admin && selection.has(alert.id) ? "selected" : ""}>
                 {admin && <SelectRow selection={selection} id={alert.id} name={name(alert)} />}
-                <td>{alert.subject ? `${alert.subject}（${alert.description}）` : alert.description}</td>
+                {admin ? (
+                  <NameCell icon={<Icon name="bell" />}>
+                    {alert.subject ? `${alert.subject}（${alert.description}）` : alert.description}
+                  </NameCell>
+                ) : (
+                  <td>{alert.subject ? `${alert.subject}（${alert.description}）` : alert.description}</td>
+                )}
+                {admin && <RowActions name={name(alert)} items={actions([alert], true)} />}
                 <td>{alertTarget(alert)}</td>
                 {admin && <td>{alert.owner}</td>}
                 <td>{alert.recipients.join("、")}</td>
@@ -372,11 +389,7 @@ export function AlertsTable({
                 <td>
                   <AlertState alert={alert} />
                 </td>
-                {admin ? (
-                  <td className="actions">
-                    <RowMenu name={name(alert)} items={actions([alert], true)} />
-                  </td>
-                ) : (
+                {!admin && (
                   <td className="actions">
                     {manage && (
                       <>

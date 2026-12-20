@@ -1,10 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { request } from "./api";
-import { forEach, RowMenu, SelectAll, SelectionActions, SelectRow, useSelection } from "./adminList";
+import {
+  Badge,
+  FilterButton,
+  FilterLayout,
+  forEach,
+  Icon,
+  type IconName,
+  MenuButton,
+  NameCell,
+  RowActions,
+  SelectAll,
+  SelectionActions,
+  SelectRow,
+  SortHeader,
+  useSelection,
+  useSort,
+} from "./adminList";
 import { ScheduleTabs, TASK_TABS, type TaskTab } from "./AdminSchedules";
 import { datasourceApi, type DatasourceItem, PublishDatasourceDialog } from "./Datasources";
 import { ChecklistDialog, ConfirmDialog, PromptDialog } from "./dialogs";
 import { formatTime, Modal } from "./Server";
+import { UserBar } from "./Session";
 import type { Me } from "./types";
 
 // 站台管理：Project、報表、使用者、群組與權限（tmig_service.admin）
@@ -226,27 +243,36 @@ const ACTION_NAMES: Record<string, string> = {
   "subscription.delete": "刪除訂閱",
 };
 
-type Tab = "content" | "users" | "groups" | "schedules" | "tasks" | "status";
-type StatusTab = "runs" | "usage" | "changes";
-/** 左邊的導覽列：站台管理的幾個區域（使用者、群組、排程、工作、站台狀態的分法照 Tableau Server）。 */
-const NAV: [Tab, string][] = [
-  ["content", "內容"],
-  ["users", "使用者"],
-  ["groups", "群組"],
-  ["schedules", "排程"],
-  ["tasks", "工作"],
-  ["status", "站台狀態"],
+type Tab = "content" | "users" | "groups" | "schedules" | "jobs" | "tasks" | "status" | "settings";
+type StatusTab = "usage" | "changes";
+/** 左邊的導覽列（分組、順序與名稱照 Tableau Server 2021.2：上面是內容，下面是管理的區域）。 */
+const NAV_CONTENT: [Tab, string, IconName][] = [["content", "探索", "explore"]];
+const NAV_ADMIN: [Tab, string, IconName][] = [
+  ["users", "使用者", "users"],
+  ["groups", "群組", "groups"],
+  ["schedules", "排程", "schedules"],
+  ["jobs", "作業", "jobs"],
+  ["tasks", "工作", "tasks"],
+  ["status", "站台狀態", "status"],
+  ["settings", "設定", "settings"],
 ];
-const STATUS_TABS: [StatusTab, string][] = [
-  ["runs", "背景工作"],
-  ["usage", "使用統計"],
-  ["changes", "修改紀錄"],
+const NAV = [...NAV_CONTENT, ...NAV_ADMIN];
+const TITLES: Partial<Record<Tab, string>> = { users: "站台使用者" };
+/** 站台狀態頁列出的分析（Tableau Server 的管理檢視）：名稱、說明與連到哪裡。 */
+const ANALYSES: { name: string; about: string; to: string }[] = [
+  { name: "檢視的流量", about: "發布的報表與各 view 的檢視次數、人數與最後檢視的時間。", to: "/admin/status/usage" },
+  { name: "萃取的背景工作", about: "萃取更新完成與失敗的作業。", to: "/admin/jobs?type=extract" },
+  { name: "非萃取的背景工作", about: "訂閱與資料警示完成與失敗的作業。", to: "/admin/jobs?type=other" },
+  { name: "修改紀錄", about: "誰在什麼時候改了站台的使用者、群組、權限、排程與內容。", to: "/admin/status/changes" },
 ];
+const STATUS_TITLES: Record<StatusTab, string> = { usage: "檢視的流量", changes: "修改紀錄" };
+const NAV_COLLAPSED = "tmig.admin.nav.collapsed";
 
-/** 網址 → 區域與分頁。之前的網址（/admin/runs、/admin/usage、/admin/changes）照樣可以用。 */
+/** 網址 → 區域與分頁。之前的網址（/admin/runs、/admin/status/runs、/admin/usage、/admin/changes）照樣可以用。 */
 function adminRoute(tab?: string, sub?: string): { tab: Tab; sub?: string } {
-  if (tab === "runs" || tab === "usage" || tab === "changes") return { tab: "status", sub: tab };
-  if (tab === "status") return { tab, sub: STATUS_TABS.some(([t]) => t === sub) ? sub : "runs" };
+  if (tab === "runs" || (tab === "status" && sub === "runs")) return { tab: "jobs" };
+  if (tab === "usage" || tab === "changes") return { tab: "status", sub: tab };
+  if (tab === "status") return { tab, sub: sub === "usage" || sub === "changes" ? sub : undefined };
   if (tab === "tasks") return { tab, sub: TASK_TABS.some(([t]) => t === sub) ? sub : "extracts" };
   return { tab: NAV.some(([t]) => t === tab) ? (tab as Tab) : "content" };
 }
@@ -265,6 +291,9 @@ export function AdminPage({
   const [site, setSite] = useState<Site | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [scheduleCount, setScheduleCount] = useState<number | null>(null);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(NAV_COLLAPSED) === "1");
+  const [search, setSearch] = useState("");
   const route = adminRoute(tab, sub);
   const current = route.tab;
   const reload = useCallback((keepError = false) => {
@@ -316,80 +345,147 @@ export function AdminPage({
     e.preventDefault();
     go(to);
   };
-  const count = site ? { users: site.users.length, groups: site.groups.length }[current as string] : undefined;
+  const toggleNav = () => {
+    localStorage.setItem(NAV_COLLAPSED, collapsed ? "0" : "1");
+    setCollapsed(!collapsed);
+  };
+  const entry = (key: Tab, label: string, icon: IconName) => (
+    <a
+      key={key}
+      href={`/admin/${key}`}
+      className={key === current ? "active" : ""}
+      aria-current={key === current ? "page" : undefined}
+      title={collapsed ? label : undefined}
+      onClick={link(`/admin/${key}`)}
+    >
+      <Icon name={icon} />
+      <span className="nav-label">{label}</span>
+    </a>
+  );
+  const status = current === "status" ? (route.sub as StatusTab | undefined) : undefined;
+  const title = status ? STATUS_TITLES[status] : (TITLES[current] ?? NAV.find(([key]) => key === current)?.[1]);
+  const count =
+    current === "users"
+      ? site?.users.length
+      : current === "groups"
+        ? site?.groups.length
+        : current === "schedules"
+          ? (scheduleCount ?? undefined)
+          : undefined;
   const scheduleTab =
-    current === "schedules" || current === "tasks"
-      ? current
-      : current === "status" && route.sub === "runs"
-        ? "runs"
-        : null;
+    current === "schedules" || current === "tasks" || current === "jobs" || current === "settings" ? current : null;
   return (
-    <div className="admin-shell">
+    <div className={`admin-shell${collapsed ? " collapsed" : ""}`}>
       <nav className="admin-nav" aria-label="站台管理">
-        <a className="admin-nav-back" href="/" onClick={link("/")}>
-          ← 回到報表
+        <button
+          type="button"
+          className="nav-collapse"
+          aria-label={collapsed ? "展開導覽列" : "收合導覽列"}
+          title={collapsed ? "展開導覽列" : "收合導覽列"}
+          onClick={toggleNav}
+        >
+          {collapsed ? "›" : "‹"}
+        </button>
+        <div className="nav-brand" aria-hidden="true">
+          <span className="nav-mark" />
+        </div>
+        <a href="/" title={collapsed ? "首頁" : undefined} onClick={link("/")}>
+          <Icon name="home" />
+          <span className="nav-label">首頁</span>
         </a>
-        <div className="admin-nav-title">站台管理</div>
-        {NAV.map(([key, label]) => (
-          <a
-            key={key}
-            href={`/admin/${key}`}
-            className={key === current ? "active" : ""}
-            aria-current={key === current ? "page" : undefined}
-            onClick={link(`/admin/${key}`)}
-          >
-            {label}
-          </a>
-        ))}
-        {site && (
-          <p className="hint admin-nav-note">
-            {site.source ? `匯入自 ${site.source}` : "新建的站台"}
-            {site.updated_at ? `；最後修改 ${formatTime(site.updated_at)}` : ""}
-          </p>
-        )}
+        {NAV_CONTENT.map(([key, label, icon]) => entry(key, label, icon))}
+        <hr />
+        {NAV_ADMIN.map(([key, label, icon]) => entry(key, label, icon))}
       </nav>
-      <main className="admin admin-main">
-        <h1>
-          {NAV.find(([key]) => key === current)?.[1]}
-          {count !== undefined && <span className="admin-count">{count}</span>}
-        </h1>
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-        {notice && <p className="success">{notice}</p>}
-        {current === "status" && (
-          <nav className="tabs" aria-label="站台狀態">
-            {STATUS_TABS.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={key === route.sub ? "active" : ""}
-                aria-current={key === route.sub ? "page" : undefined}
-                onClick={() => go(`/admin/status/${key}`)}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-        )}
-        {!site && !error && <p>載入中…</p>}
-        {site && current === "content" && <ContentTab site={site} run={run} />}
-        {site && current === "users" && <UsersTab site={site} me={me} run={run} />}
-        {site && current === "groups" && <GroupsTab site={site} run={run} />}
-        {/* 排程、工作、背景工作是同一個元件：從工作的「紀錄」跳到背景工作時要留著選的工作 */}
-        {scheduleTab && (
-          <ScheduleTabs
-            tab={scheduleTab}
-            sub={current === "tasks" ? (route.sub as TaskTab) : undefined}
-            go={go}
-            notify={notify}
-          />
-        )}
-        {current === "status" && route.sub === "usage" && <UsageTab />}
-        {current === "status" && route.sub === "changes" && <ChangesTab />}
-      </main>
+      <div className="admin-body">
+        <header className="admin-topbar">
+          <form
+            className="topbar-search"
+            role="search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              go(search.trim() ? `/?q=${encodeURIComponent(search.trim())}` : "/");
+            }}
+          >
+            <Icon name="search" />
+            <input
+              type="search"
+              aria-label="搜尋報表"
+              placeholder="搜尋"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </form>
+          <span className="topbar-user">
+            <Badge name={me.user.full_name || me.user.username} />
+            <UserBar me={me} />
+          </span>
+        </header>
+        <main className="admin admin-main">
+          {status && (
+            <p className="admin-crumb">
+              <a href="/admin/status" onClick={link("/admin/status")}>
+                站台狀態
+              </a>
+              <span aria-hidden="true"> › </span>
+            </p>
+          )}
+          <h1>
+            {title}
+            {count !== undefined && <span className="admin-count">{count}</span>}
+          </h1>
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          {notice && <p className="success">{notice}</p>}
+          {!site && !error && <p>載入中…</p>}
+          {site && current === "content" && <ContentTab site={site} run={run} />}
+          {site && current === "users" && <UsersTab site={site} me={me} run={run} />}
+          {site && current === "groups" && <GroupsTab site={site} run={run} />}
+          {/* 排程、工作、作業、設定是同一個元件：從工作的「紀錄」跳到作業時要留著選的工作 */}
+          {scheduleTab && (
+            <ScheduleTabs
+              tab={scheduleTab}
+              sub={current === "tasks" ? (route.sub as TaskTab) : undefined}
+              go={go}
+              notify={notify}
+              onCount={setScheduleCount}
+              source={site ? (site.source ? `匯入自 ${site.source}` : "新建的站台") : ""}
+              updated={site?.updated_at ? formatTime(site.updated_at) : ""}
+            />
+          )}
+          {current === "status" && !status && (
+            <section className="admin-section analyses">
+              <h2>分析</h2>
+              <p className="hint">監看站台活動的頁面。</p>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>名稱</th>
+                    <th>分析</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ANALYSES.map((item) => (
+                    <tr key={item.to}>
+                      <td>
+                        <a href={item.to} onClick={link(item.to)}>
+                          {item.name}
+                        </a>
+                      </td>
+                      <td>{item.about}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+          {status === "usage" && <UsageTab />}
+          {status === "changes" && <ChangesTab />}
+        </main>
+      </div>
     </div>
   );
 }
@@ -430,20 +526,29 @@ function ContentTab({ site, run }: { site: Site; run: Run }) {
   return (
     <section className="admin-section">
       <div className="admin-actions">
-        <button type="button" className="primary" onClick={() => setEditing({ kind: "new-project", parent: null })}>
-          新增 Project
-        </button>
-        <button type="button" onClick={() => setEditing({ kind: "publish-datasource" })}>
-          發布資料源…
-        </button>
+        <MenuButton
+          label={
+            <>
+              新增<span className="caret" aria-hidden="true">▾</span>
+            </>
+          }
+          ariaLabel="新增"
+          className="primary"
+          items={[
+            { label: "Project…", onSelect: () => setEditing({ kind: "new-project", parent: null }) },
+            { label: "發布資料源…", onSelect: () => setEditing({ kind: "publish-datasource" }) },
+          ]}
+        />
+        <span className="hint">報表從桌面版發布；這裡管理 Project、權限與資料源。</span>
       </div>
-      <table className="admin-table">
+      <table className="admin-table content-table">
         <thead>
           <tr>
             <th>名稱</th>
+            <th className="row-actions">動作</th>
+            <th>類型</th>
             <th>擁有者</th>
             <th>權限</th>
-            <th />
           </tr>
         </thead>
         <tbody>
@@ -588,88 +693,94 @@ function ProjectRows({
   const reports = site.reports.filter((r) => r.project === project.id);
   const workbooks = site.workbooks.filter((w) => w.project === project.id && !w.published);
   const indent = { paddingLeft: `${8 + depth * 20}px` };
+  const inner = { paddingLeft: `${28 + depth * 20}px` };
   return (
     <>
       <tr className="project-row" data-project={project.id}>
-        <td style={indent}>
-          <strong>📁 {project.name}</strong>
+        <td className="name-cell" style={indent}>
+          <span className="name-wrap">
+            <Icon name="project" />
+            <strong className="name-text">{project.name}</strong>
+          </span>
         </td>
+        <RowActions
+          name={project.name}
+          items={[
+            { label: "權限…", onSelect: () => edit({ kind: "project-permissions", project }) },
+            { label: "新增子 Project…", onSelect: () => edit({ kind: "new-project", parent: project }) },
+            { label: "改名…", onSelect: () => edit({ kind: "rename-project", project }) },
+            { label: "移動…", onSelect: () => edit({ kind: "move-project", project }) },
+            { label: "刪除…", danger: true, onSelect: () => edit({ kind: "delete-project", project }) },
+          ]}
+        />
+        <td>Project</td>
         <td>{project.owner ?? "—"}</td>
         <td className="hint">{project.content_permissions === "ManagedByOwner" ? "由擁有者管理" : "鎖定"}</td>
-        <td className="actions">
-          <button type="button" className="link" onClick={() => edit({ kind: "project-permissions", project })}>
-            權限
-          </button>
-          <button type="button" className="link" onClick={() => edit({ kind: "new-project", parent: project })}>
-            新增子 Project
-          </button>
-          <button type="button" className="link" onClick={() => edit({ kind: "rename-project", project })}>
-            改名
-          </button>
-          <button type="button" className="link" onClick={() => edit({ kind: "move-project", project })}>
-            移動
-          </button>
-          <button type="button" className="link danger-link" onClick={() => edit({ kind: "delete-project", project })}>
-            刪除
-          </button>
-        </td>
       </tr>
       {reports.map((report) => (
         <tr key={report.id} className="report-row" data-report={report.id}>
-          <td style={{ paddingLeft: `${28 + depth * 20}px` }}>
-            {report.name} <span className="hint">第 {report.version} 版</span>
+          <td className="name-cell" style={inner}>
+            <span className="name-wrap">
+              <Icon name="workbook" />
+              <span className="name-text">
+                <a href={`/w/${encodeURIComponent(report.id)}/views`}>{report.name}</a>{" "}
+                <span className="hint">第 {report.version} 版</span>
+              </span>
+            </span>
           </td>
+          <RowActions
+            name={report.name}
+            items={[
+              { label: "權限…", onSelect: () => edit({ kind: "report-permissions", report }) },
+              { label: "改名／移動／擁有者…", onSelect: () => edit({ kind: "report", report }) },
+              { label: "刪除…", danger: true, onSelect: () => edit({ kind: "delete-report", report }) },
+            ]}
+          />
+          <td>報表</td>
           <td>{report.owner}</td>
           <td className="hint">{report.locked ? "依 Project" : `${report.rules.length} 筆`}</td>
-          <td className="actions">
-            <button type="button" className="link" onClick={() => edit({ kind: "report-permissions", report })}>
-              權限
-            </button>
-            <button type="button" className="link" onClick={() => edit({ kind: "report", report })}>
-              改名／移動／擁有者
-            </button>
-            <button type="button" className="link danger-link" onClick={() => edit({ kind: "delete-report", report })}>
-              刪除
-            </button>
-          </td>
         </tr>
       ))}
       {workbooks.map((workbook) => (
         <tr key={workbook.id} className="report-row" data-workbook={workbook.id}>
-          <td style={{ paddingLeft: `${28 + depth * 20}px` }}>
-            {workbook.name} <span className="hint">（Tableau 匯入）</span>
+          <td className="name-cell" style={inner}>
+            <span className="name-wrap">
+              <Icon name="workbook" />
+              <span className="name-text">
+                {workbook.name} <span className="hint">（Tableau 匯入，還沒發布）</span>
+              </span>
+            </span>
           </td>
+          <RowActions
+            name={workbook.name}
+            items={[{ label: "權限…", onSelect: () => edit({ kind: "workbook-permissions", workbook }) }]}
+          />
+          <td>報表</td>
           <td>{workbook.owner ?? "—"}</td>
           <td className="hint">{workbook.locked ? "依 Project" : `${workbook.rules.length} 筆`}</td>
-          <td className="actions">
-            <button type="button" className="link" onClick={() => edit({ kind: "workbook-permissions", workbook })}>
-              權限
-            </button>
-          </td>
         </tr>
       ))}
       {datasources.map((datasource) => (
         <tr key={datasource.id} className="report-row" data-datasource={datasource.id}>
-          <td style={{ paddingLeft: `${28 + depth * 20}px` }}>
-            🗄 {datasource.name} <span className="hint">（資料源，第 {datasource.version} 版）</span>
+          <td className="name-cell" style={inner}>
+            <span className="name-wrap">
+              <Icon name="datasource" />
+              <span className="name-text">
+                {datasource.name} <span className="hint">第 {datasource.version} 版</span>
+              </span>
+            </span>
           </td>
+          <RowActions
+            name={datasource.name}
+            items={[
+              { label: "權限…", onSelect: () => edit({ kind: "datasource-permissions", datasource }) },
+              { label: "改名／移動／擁有者…", onSelect: () => edit({ kind: "datasource", datasource }) },
+              { label: "刪除…", danger: true, onSelect: () => edit({ kind: "delete-datasource", datasource }) },
+            ]}
+          />
+          <td>資料源</td>
           <td>{datasource.owner}</td>
           <td className="hint">{datasource.rules.length} 筆</td>
-          <td className="actions">
-            <button type="button" className="link" onClick={() => edit({ kind: "datasource-permissions", datasource })}>
-              權限
-            </button>
-            <button type="button" className="link" onClick={() => edit({ kind: "datasource", datasource })}>
-              改名／移動／擁有者
-            </button>
-            <button
-              type="button"
-              className="link danger-link"
-              onClick={() => edit({ kind: "delete-datasource", datasource })}
-            >
-              刪除
-            </button>
-          </td>
         </tr>
       ))}
     </>
@@ -1310,15 +1421,28 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
   const [removing, setRemoving] = useState<SiteUser[] | null>(null);
   const [filter, setFilter] = useState("");
   const [role, setRole] = useState("");
+  const [filtering, setFiltering] = useState(false);
   const text = filter.trim().toLowerCase();
-  const shown = site.users.filter(
-    (u) =>
-      (!role || u.site_role === role) && `${u.name} ${u.full_name ?? ""} ${u.email ?? ""}`.toLowerCase().includes(text),
+  const groupsOfUser = (user: SiteUser) => user.groups.filter((g) => g !== "All Users");
+  const login = (user: SiteUser) => (user.domain && user.domain !== "local" ? `${user.domain}\\${user.name}` : user.name);
+  const sort = useSort(
+    site.users.filter(
+      (u) =>
+        (!role || u.site_role === role) && `${u.name} ${u.full_name ?? ""} ${u.email ?? ""}`.toLowerCase().includes(text),
+    ),
+    {
+      name: (u) => u.full_name || u.name,
+      login,
+      role: (u) => ROLE_NAMES[u.site_role ?? ""] ?? u.site_role,
+      groups: (u) => groupsOfUser(u).length,
+      email: (u) => u.email,
+    },
+    "name",
   );
+  const shown = sort.rows;
   const selection = useSelection(shown.map(userKey));
   const chosen = shown.filter((u) => selection.has(userKey(u)));
   const self = me.user?.username ?? "";
-  const login = (user: SiteUser) => (user.domain && user.domain !== "local" ? `${user.domain}\\${user.name}` : user.name);
   return (
     <section className="admin-section">
       <div className="admin-actions">
@@ -1327,74 +1451,87 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
         </button>
         <SelectionActions
           selection={selection}
-          unit="位"
           items={[
-            { label: "站台角色…", onSelect: () => setRoleOf(chosen) },
             { label: "群組成員資格…", onSelect: () => setGroupsOf(chosen) },
+            { label: "站台角色…", onSelect: () => setRoleOf(chosen) },
             { label: "移除…", danger: true, onSelect: () => setRemoving(chosen) },
           ]}
         />
         <span className="admin-filters">
-          <input
-            type="search"
-            placeholder="搜尋使用者"
-            aria-label="搜尋使用者"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          <select aria-label="依站台角色篩選" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="">全部的站台角色</option>
-            {site.site_roles.map((r) => (
-              <option key={r} value={r}>
-                {ROLE_NAMES[r] ?? r}
-              </option>
-            ))}
-          </select>
           {shown.length !== site.users.length && <span className="hint">顯示 {shown.length} 位</span>}
+          <FilterButton open={filtering} active={text !== "" || role !== ""} onToggle={() => setFiltering(!filtering)} />
         </span>
       </div>
-      <table className="admin-table">
-        <thead>
-          <tr>
-            <SelectAll selection={selection} />
-            <th>顯示名稱</th>
-            <th>使用者名稱</th>
-            <th>站台角色</th>
-            <th>群組</th>
-            <th>email</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {shown.map((user) => {
-            const groups = user.groups.filter((g) => g !== "All Users");
-            return (
-              <tr key={userKey(user)} data-user={user.name} className={selection.has(userKey(user)) ? "selected" : ""}>
-                <SelectRow selection={selection} id={userKey(user)} name={user.name} />
-                <td>
-                  <button type="button" className="link name-link" onClick={() => setEditing(user)}>
-                    {user.full_name || user.name}
-                  </button>
-                </td>
-                <td>{login(user)}</td>
-                <td data-role={user.site_role ?? ""}>{ROLE_NAMES[user.site_role ?? ""] ?? user.site_role ?? "—"}</td>
-                <td title={groups.join("、")}>
-                  {groups.length}
-                  {groups.length > 0 && <span className="hint">（{groups.join("、")}）</span>}
-                </td>
-                <td>{user.email ?? ""}</td>
-                <td className="actions">
-                  <RowMenu
+      <FilterLayout
+        open={filtering}
+        panel={
+          <>
+            <input
+              type="search"
+              placeholder="搜尋"
+              aria-label="搜尋使用者"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            <h3>進階篩選</h3>
+            <label>
+              站台角色
+              <select aria-label="依站台角色篩選" value={role} onChange={(e) => setRole(e.target.value)}>
+                <option value="">任何站台角色</option>
+                {site.site_roles.map((r) => (
+                  <option key={r} value={r}>
+                    {ROLE_NAMES[r] ?? r}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        }
+      >
+        <table className="admin-table">
+          <thead>
+            <tr>
+              <SelectAll selection={selection} />
+              <SortHeader sort={sort} column="name">
+                顯示名稱
+              </SortHeader>
+              <th className="row-actions">動作</th>
+              <SortHeader sort={sort} column="login">
+                使用者名稱
+              </SortHeader>
+              <SortHeader sort={sort} column="role">
+                站台角色
+              </SortHeader>
+              <SortHeader sort={sort} column="groups">
+                群組
+              </SortHeader>
+              <SortHeader sort={sort} column="email">
+                email
+              </SortHeader>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((user) => {
+              const groups = groupsOfUser(user);
+              return (
+                <tr key={userKey(user)} data-user={user.name} className={selection.has(userKey(user)) ? "selected" : ""}>
+                  <SelectRow selection={selection} id={userKey(user)} name={user.name} />
+                  <NameCell icon={<Badge name={user.full_name || user.name} />}>
+                    <button type="button" className="link name-link" onClick={() => setEditing(user)}>
+                      {user.full_name || user.name}
+                    </button>
+                  </NameCell>
+                  <RowActions
                     name={user.name}
                     items={[
                       { label: "編輯…", onSelect: () => setEditing(user) },
+                      { label: "群組成員資格…", onSelect: () => setGroupsOf([user]) },
                       {
                         label: "站台角色…",
                         disabled: user.name === self,
                         title: user.name === self ? "不能改自己的站台角色" : undefined,
                         onSelect: () => setRoleOf([user]),
                       },
-                      { label: "群組成員資格…", onSelect: () => setGroupsOf([user]) },
                       {
                         label: "移除…",
                         danger: true,
@@ -1404,13 +1541,19 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
                       },
                     ]}
                   />
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {shown.length === 0 && <p className="hint">沒有符合的使用者。</p>}
+                  <td>{login(user)}</td>
+                  <td data-role={user.site_role ?? ""}>{ROLE_NAMES[user.site_role ?? ""] ?? user.site_role ?? "—"}</td>
+                  <td data-groups={groups.join("、")} title={groups.join("、")}>
+                    {groups.length}
+                  </td>
+                  <td>{user.email ?? ""}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {shown.length === 0 && <p className="hint">沒有符合的使用者。</p>}
+      </FilterLayout>
       {adding && <NewUserDialog site={site} onClose={() => setAdding(false)} run={run} />}
       {editing && <EditUserDialog user={editing} onClose={() => setEditing(null)} run={run} />}
       {roleOf && <SiteRoleDialog site={site} users={roleOf} self={self} onClose={() => setRoleOf(null)} run={run} />}
@@ -1679,7 +1822,7 @@ function NewUserDialog({ site, onClose, run }: { site: Site; onClose: () => void
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       <label className="admin-field">
-        名稱
+        顯示名稱
         <input value={fullName} onChange={(e) => setFullName(e.target.value)} />
       </label>
       <label className="admin-field">
@@ -1735,32 +1878,32 @@ function GroupsTab({ site, run }: { site: Site; run: Run }) {
   const [removing, setRemoving] = useState<Group[] | null>(null);
   // 「All Users」是每個人都在的群組，不能改名或刪除：不列入勾選
   const builtin = (group: Group) => group.name === "All Users";
-  const selection = useSelection(site.groups.filter((g) => !builtin(g)).map((g) => g.name));
-  const chosen = site.groups.filter((g) => selection.has(g.name));
+  const sort = useSort(site.groups, { name: (g) => g.name, members: (g) => g.members.length }, "name");
+  const selection = useSelection(sort.rows.filter((g) => !builtin(g)).map((g) => g.name));
+  const chosen = sort.rows.filter((g) => selection.has(g.name));
   return (
     <section className="admin-section">
       <div className="admin-actions">
         <button type="button" className="primary" onClick={() => setCreating(true)}>
           新增群組
         </button>
-        <SelectionActions
-          selection={selection}
-          unit="個"
-          items={[{ label: "刪除…", danger: true, onSelect: () => setRemoving(chosen) }]}
-        />
+        <SelectionActions selection={selection} items={[{ label: "刪除…", danger: true, onSelect: () => setRemoving(chosen) }]} />
       </div>
-      <p className="hint">群組名稱就是報表公式 ISMEMBEROF() 的引數；每個人都在「All Users」群組中。</p>
       <table className="admin-table">
         <thead>
           <tr>
             <SelectAll selection={selection} />
-            <th>群組</th>
-            <th>成員</th>
-            <th />
+            <SortHeader sort={sort} column="name">
+              名稱
+            </SortHeader>
+            <th className="row-actions">動作</th>
+            <SortHeader sort={sort} column="members">
+              使用者
+            </SortHeader>
           </tr>
         </thead>
         <tbody>
-          {site.groups.map((group) => (
+          {sort.rows.map((group) => (
             <tr key={group.name} data-group={group.name} className={selection.has(group.name) ? "selected" : ""}>
               {builtin(group) ? (
                 <td className="select-cell">
@@ -1769,34 +1912,27 @@ function GroupsTab({ site, run }: { site: Site; run: Run }) {
               ) : (
                 <SelectRow selection={selection} id={group.name} name={group.name} />
               )}
-              <td>
+              <NameCell icon={<Badge name={group.name} shape="square" />}>
                 <button type="button" className="link name-link" onClick={() => setMembers(group)}>
                   {group.name}
                 </button>
-              </td>
-              <td>
-                {group.members.length} 位
-                {group.members.length > 0 && (
-                  <span className="hint">
-                    （{group.members.slice(0, 5).join("、")}
-                    {group.members.length > 5 ? "…" : ""}）
-                  </span>
-                )}
-              </td>
-              <td className="actions">
-                <RowMenu
-                  name={group.name}
-                  items={[
-                    { label: "成員…", onSelect: () => setMembers(group) },
-                    { label: "改名…", disabled: builtin(group), onSelect: () => setRenaming(group) },
-                    { label: "刪除…", danger: true, disabled: builtin(group), onSelect: () => setRemoving([group]) },
-                  ]}
-                />
+              </NameCell>
+              <RowActions
+                name={group.name}
+                items={[
+                  { label: "成員…", onSelect: () => setMembers(group) },
+                  { label: "改名…", disabled: builtin(group), onSelect: () => setRenaming(group) },
+                  { label: "刪除…", danger: true, disabled: builtin(group), onSelect: () => setRemoving([group]) },
+                ]}
+              />
+              <td data-members={group.members.join("、")} title={group.members.join("、")}>
+                {group.members.length}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      {site.groups.length === 0 && <p className="hint">還沒有群組。每個人都在「All Users」群組中，不用另外建立。</p>}
       {creating && (
         <PromptDialog
           title="新增群組"

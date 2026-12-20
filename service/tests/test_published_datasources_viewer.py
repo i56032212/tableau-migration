@@ -58,7 +58,8 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
 
         # 站台管理：發布資料源
         page.goto(f"{url}/admin")
-        page.get_by_role("button", name="發布資料源…").click()
+        page.get_by_role("button", name="新增", exact=True).click()
+        page.get_by_role("menuitem", name="發布資料源…").click()
         dialog = page.get_by_role("dialog", name="發布資料源")
         dialog.get_by_label("資料源檔案").set_input_files(str(tdsx))
         expect(dialog.get_by_label("資料源名稱")).to_have_value("OrdersPDS")
@@ -71,7 +72,8 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         assert (record.name, record.project, record.owner) == ("訂單", "default", "amy")
 
         # 權限：Analysts 套用「探索」範本
-        row.get_by_role("button", name="權限").click()
+        row.get_by_role("button", name="「訂單」的動作").click()
+        page.get_by_role("menuitem", name="權限…").click()
         dialog = page.get_by_role("dialog")
         dialog.get_by_label("新增對象").select_option(label="群組：Analysts")
         dialog.get_by_role("button", name="新增", exact=True).click()
@@ -94,15 +96,18 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         page.keyboard.press("Escape")
 
         # 排程管理：為資料源新增萃取更新（更新伺服器上的那一份）
-        page.goto(f"{url}/admin/schedules")
+        page.goto(f"{url}/admin/settings")
         page.get_by_label("排程的時區").fill("Asia/Taipei")
         page.get_by_role("button", name="儲存").click()
+        expect(page.locator(".success")).to_have_text("已設定時區")
+        nav = page.get_by_role("navigation", name="站台管理")
+        nav.get_by_role("link", name="排程").click()
         page.get_by_role("button", name="新增排程").click()
         page.get_by_role("dialog").get_by_label("名稱").fill("每天")
         page.get_by_role("dialog").get_by_role("button", name="儲存").click()
-        page.get_by_role("navigation", name="站台管理").get_by_role("link", name="工作").click()
+        nav.get_by_role("link", name="工作", exact=True).click()
         page.get_by_role("button", name="新增萃取更新").click()
         page.get_by_role("dialog").get_by_label("報表").select_option(label="資料源：訂單")
         page.get_by_role("dialog").get_by_role("button", name="新增").click()
-        expect(page.locator("tr[data-task]")).to_have_text(re.compile("^資料源：訂單每天"))
+        expect(page.locator("tr[data-task]")).to_have_text(re.compile("^資料源：訂單…每天"))
         browser.close()
