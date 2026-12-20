@@ -2590,7 +2590,7 @@ def test_stack_color_effects_labels_axis_and_custom_format(engine: str) -> None:
 def test_filter_tabs_control_options_missing_values_and_view_data(engine: str) -> None:
     """量值篩選的「至少」與「特殊值」分頁、篩選控制項的自訂（套用按鈕）、顯示遺漏的值、包含在工具提示中、
     格式的特殊值與表格版面，以及編輯器的「檢視資料」。"""
-    from playwright.sync_api import Page, expect, sync_playwright
+    from playwright.sync_api import Page, Response, expect, sync_playwright
 
     def settle(page: Page) -> None:
         page.wait_for_selector('.editor[data-saving="false"]')
@@ -2745,9 +2745,15 @@ def test_filter_tabs_control_options_missing_values_and_view_data(engine: str) -
         expect(apply).to_be_disabled()
         control_box.locator("label", has_text="East").locator("input").uncheck()
         expect(apply).to_be_enabled()
-        with page.expect_response(
-            lambda r: r.url.endswith("/worksheets/ws_1/render") and r.request.method == "POST"
-        ) as rendered:
+
+        def applied(response: Response) -> bool:
+            # 控制項的值與檢視是分開載入的：頁面剛開時的那一次 render 可能還沒回來，要等的是帶著這個篩選的那一次
+            request = response.request
+            if request.method != "POST" or not response.url.endswith("/worksheets/ws_1/render"):
+                return False
+            return "f_region" in ((request.post_data_json or {}).get("filters") or {})
+
+        with page.expect_response(applied) as rendered:
             apply.click()
         posted = rendered.value.request.post_data_json
         assert posted is not None

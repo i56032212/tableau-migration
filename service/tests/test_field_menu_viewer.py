@@ -207,6 +207,8 @@ def test_field_menu(engine: str, tmp_path: Path) -> None:
         boxes = control.locator("input[type=checkbox]")
         # East（別名「東部」）、South、West：集合的成員是 East
         assert [boxes.nth(i).is_checked() for i in range(3)] == [True, False, False]
+        # 控制項的值與檢視是分開載入的：等頁面剛開時的那一次 render 回來，下面等到的才是勾選之後的那一次
+        page.wait_for_selector('.single-sheet .worksheet[data-loading="false"]')
         with page.expect_response(
             lambda r: r.url.endswith("/worksheets/ws_1/render") and r.request.method == "POST"
         ) as rendered:
