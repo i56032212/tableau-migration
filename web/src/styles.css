@@ -1058,7 +1058,31 @@ svg.shape-swatch path { fill: #5f6b7a; }
 .chart:hover .sort-button, .sort-button:focus-visible, .sort-button[data-order] { opacity: 1; }
 .sort-button:hover, .sort-button[data-order] { color: var(--ink); }
 @media (hover: none) { .sort-button { opacity: 1; } }
-@media print { .sort-button { display: none; } }
+@media print { .sort-button, .sort-menu-button, .legend-mode-button { display: none; } }
+/* 字母順序的圖示（Tableau 的 A-Z）：兩個小字母 */
+.sort-button[data-sort="alphabetic"] { width: auto; min-width: 16px; padding: 0 1px; align-items: center; }
+.sort-button b { font: 700 8px/14px var(--tableau-font); letter-spacing: 0; }
+/* 標題的圖示：滑到那個標題上才放上去，一放上去就看得見 */
+.sort-button[data-hover] { opacity: 1; box-shadow: 0 0 0 1px var(--line); background: #fff; }
+/* 欄位標籤的選單：接在排序圖示的後面 */
+.sort-menu-button { position: absolute; z-index: 5; width: 12px; height: 14px; padding: 0; border: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); color: #555; font-size: 11px; line-height: 14px; text-align: center; cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.chart:hover .sort-menu-button, .sort-menu-button:focus-visible, .sort-menu-button[aria-expanded="true"] { opacity: 1; }
+.sort-menu-button:hover, .sort-menu-button[aria-expanded="true"] { color: var(--ink); background: #eef2f7; }
+@media (hover: none) { .sort-menu-button { opacity: 1; } }
+.sort-menu { min-width: 140px; }
+/* 圖例上的醒目提示按鈕（Tableau 圖例上方的螢光筆）：筆是一條斜的短線，雙向時底下多一條線 */
+.legend-mode-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 14px; margin-left: 4px; padding: 0; border: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); color: var(--muted); cursor: pointer; vertical-align: middle; opacity: 0; transition: opacity 0.12s; }
+.chart > .legend-mode-button, .chart .frozen-host > .legend-mode-button, .frozen > .legend-mode-button, .frozen-controls > .legend-mode-button { position: absolute; z-index: 5; margin-left: 0; }
+.legend-mode-button i { display: block; width: 9px; height: 4px; border-radius: 1px; background: currentColor; transform: rotate(-45deg); }
+.legend-mode-button[aria-pressed="true"] { color: var(--accent); background: #e7effa; }
+.legend-mode-button[aria-pressed="true"]::after { content: ""; position: absolute; left: 3px; right: 3px; bottom: 1px; height: 1.5px; background: currentColor; }
+.chart:hover .legend-mode-button, .legend:hover .legend-mode-button, .legend-mode-button:focus-visible, .legend-mode-button[aria-pressed="true"] { opacity: 1; }
+.legend-mode-button:hover { color: var(--ink); }
+@media (hover: none) { .legend-mode-button { opacity: 1; } }
+.legend-title { display: flex; align-items: center; }
+.shape-legend[data-highlighting="true"] .legend-item[aria-pressed="false"] { opacity: 0.45; }
+/* 相對日期的篩選卡：選項上方是實際的日期範圍 */
+.relative-range { padding: 2px 6px 4px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); margin-bottom: 2px; }
 /* 圖例的項目可以點（醒目提示） */
 .chart[data-legend="click"] g.role-legend-label > text, .chart[data-legend="click"] g.role-legend-symbol > path { pointer-events: auto; cursor: pointer; }
 .legend-item[role="button"] { cursor: pointer; }

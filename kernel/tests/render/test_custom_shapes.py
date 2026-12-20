@@ -185,6 +185,8 @@ def test_image_shapes_by_member_with_color_and_size(tmp_path: Path, db: Path) ->
     encoding = spec["encoding"]
     assert encoding["shape"]["legend"] is None
     assert spec["usermeta"]["shape_legend"]["title"] == "Region"
+    # 圖例的欄位在資料中的欄名：檢視器由項目的文字找出成員（點了醒目提示）
+    assert spec["usermeta"]["shape_legend"]["field"] in spec["data"]["values"][0]
     entries = spec["usermeta"]["shape_legend"]["entries"]
     assert [e["label"] for e in entries] == ["East", "North", "South", "West"]
     assert (entries[0]["label"], entries[0]["image"]) == ("East", "Shapes/KPI/up.png")

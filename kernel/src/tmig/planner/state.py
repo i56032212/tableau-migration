@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tmig.formula.ast import Binary, Call, FieldRef, LiteralNode, Node, Unary
+from tmig.formula.functions import WEEK_STARTS
 from tmig.formula.unparse import to_formula
 from tmig.ir.models import (
     IR,
@@ -148,6 +150,15 @@ class MarkSelection(BaseModel):
     )
 
 
+class SortMember(BaseModel):
+    """從標題排序時限定的維度成員：欄、列架上離散維度的欄位鍵與成員的值（只帶值，不帶公式）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, description="維度的欄位鍵，例如 f_region、year(f_order_date)")
+    value: Scalar = None
+
+
 class SortValue(BaseModel):
     """檢視者在檢視上改的排序（座標軸、標題與欄位標籤上的排序圖示，見 tmig.planner.viewsort）：取代工作表上
     這個維度原本的排序。"""
@@ -161,6 +172,16 @@ class SortValue(BaseModel):
     )
     order: Literal["asc", "desc"] | None = Field(
         default="desc", description="None 為清除排序（這個維度回到資料源的順序）"
+    )
+    nested: bool = Field(
+        default=True,
+        description="依量值排序時是否為巢狀排序（外層維度的每個值之內各自排序）：從座標軸與標題排序是巢狀；"
+        "從欄位標籤選一個欄位排序不是（各窗格的順序相同）",
+    )
+    within: list[SortMember] = Field(
+        default_factory=list,
+        max_length=8,
+        description="從標題排序：排序值只取這些維度成員的資料（例如點「東部」那一欄的圖示，within 是地區＝東部）",
     )
 
 
@@ -607,6 +628,52 @@ def _new_filter(
         values=[] if mode == "all" else list(value.values),
         source_ref=source,
     )
+
+
+def _shift(day: date, period: str, count: int) -> date:
+    """期間開頭的日期往後 count 個期間（往前是負數）；day 是期間的第一天。"""
+    if period == "day":
+        return day + timedelta(days=count)
+    if period == "week":
+        return day + timedelta(days=7 * count)
+    months = {"month": 1, "quarter": 3, "year": 12}[period] * count
+    index = day.year * 12 + (day.month - 1) + months
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def relative_range(
+    flt: RelativeDateFilter, today: str | None, week_start: str
+) -> tuple[date, date]:
+    """相對日期篩選實際的日期範圍（含頭尾），與查詢用的條件相同（tmig.sqlgen.query 的 _relative）：基準日所在
+    期間的 first 到 last 個期間；不含未來時只到基準日。基準日是篩選固定的日期，否則是 today（沒有時是今天）。
+    不含未來而範圍在基準日之後時，結束日早於開始日（沒有任何日期符合）。"""
+    anchor = date.fromisoformat((flt.anchor or today or date.today().isoformat())[:10])
+    if flt.period == "week":
+        # 週的第一天：依資料源的週起始日（星期日是 0，與 DuckDB 的 dayofweek 相同）
+        offset = (anchor.isoweekday() % 7 - WEEK_STARTS.index(week_start) + 7) % 7
+        base = anchor - timedelta(days=offset)
+    elif flt.period == "day":
+        base = anchor
+    else:
+        month = {"month": anchor.month, "quarter": (anchor.month - 1) // 3 * 3 + 1, "year": 1}
+        base = date(anchor.year, month[flt.period], 1)
+    start = _shift(base, flt.period, flt.first)
+    end = _shift(base, flt.period, flt.last + 1) - timedelta(days=1)
+    if not flt.include_future:
+        end = min(end, anchor)
+    return start, end
+
+
+def relative_ranges(ir: IR, worksheet: Worksheet, state: QueryState) -> dict[str, dict[str, str]]:
+    """這張工作表以這個狀態查詢時，各相對日期篩選實際的日期範圍：欄位鍵 → start、end（ISO 日期，含頭尾）。
+    給篩選卡顯示（Tableau 的篩選卡選單會顯示相對日期篩選實際的範圍）。"""
+    datasource = next(ds for ds in ir.datasources if ds.id == worksheet.datasource)
+    found: dict[str, dict[str, str]] = {}
+    for flt in apply_state(ir, worksheet, state).filters:
+        if isinstance(flt, RelativeDateFilter):
+            start, end = relative_range(flt, state.today, datasource.settings.week_start)
+            found[use_key(flt.field)] = {"start": start.isoformat(), "end": end.isoformat()}
+    return found
 
 
 def with_page_history(ir: IR, worksheet: str, state: QueryState, pages: list[Scalar]) -> IR:

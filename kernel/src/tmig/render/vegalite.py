@@ -1241,7 +1241,8 @@ class _Builder:
                     found = scale_color(shared.get("scale"), entry["label"])
                     if found is not None:
                         entry["color"] = found
-            self.shape_legend = {"title": ch.title, "entries": entries}
+            # field：圖例的欄位在資料中的欄名（檢視器由項目的文字找出成員，點了醒目提示）
+            self.shape_legend = {"title": ch.title, "field": ch.label, "entries": entries}
             if any(images) and isinstance(encoding.get("shape"), dict):
                 # 有圖片的圖例由檢視器畫（usermeta.shape_legend）；色彩是同一個欄位時 Vega-Lite 把兩個圖例
                 # 合併，這裡關掉後色彩的圖例也不畫（已經合併在形狀的圖例裡）

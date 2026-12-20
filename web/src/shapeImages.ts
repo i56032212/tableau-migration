@@ -16,6 +16,8 @@ export interface ShapeFields {
 /** 形狀的圖例（usermeta.shape_legend）：各成員是內建形狀的路徑（-1 到 1）或圖片 */
 export interface ShapeLegend {
   title: string;
+  /** 圖例的欄位在資料中的欄名（由項目的文字找出成員；較舊的規格沒有） */
+  field?: string;
   /** color：色彩與形狀是同一個欄位時這個成員的顏色（合併的圖例） */
   entries: { label: unknown; path?: string; image?: string; color?: string }[];
 }

@@ -44,6 +44,74 @@ export interface ViewState {
   sorts?: Record<string, SortValue[]>;
   /** 點圖例的項目醒目提示：工作表 id → 欄位鍵 → 醒目提示的值（選取標記或點空白處時清除） */
   legendHighlights?: Record<string, Record<string, Scalar[]>>;
+  /**
+   * 圖例上的醒目提示按鈕：工作表 id → 欄位鍵 → 雙向（true）或單向（false）；沒有列出的依報表（作者開了雙向的
+   * 圖例，.twb 裡有自動產生的醒目提示動作，見 legendAction）
+   */
+  legendTwoWay?: Record<string, Record<string, boolean>>;
+  /** 篩選卡的選單上檢視者選的「顯示的值」：工作表 id → 欄位鍵 → 選的項目（包含或排除就是篩選的值本身） */
+  cards?: Record<string, Record<string, CardChoice>>;
+}
+
+/** 篩選卡的選單上檢視者選的：scope 是顯示的值（資料庫中的所有值、只顯示相關的值、內容中的所有值）。 */
+export interface CardChoice {
+  scope?: "all" | "relevant" | "context";
+}
+
+/** 檢視者在篩選卡的選單選了一項：記在檢視狀態裡（跟著分享連結與自訂檢視）。 */
+export function setCard(view: ViewState, worksheet: string, key: string, choice: CardChoice): ViewState {
+  const sheet = { ...(view.cards?.[worksheet] ?? {}) };
+  sheet[key] = { ...sheet[key], ...choice };
+  return { ...view, cards: { ...view.cards, [worksheet]: sheet } };
+}
+
+/** Measure Names 的欄位鍵（圖例、標題；與 headerDrag.ts 的 MEASURE_NAMES_KEY 相同） */
+const MEASURE_NAMES = "measure_names";
+
+/**
+ * 作者開了雙向醒目提示的圖例：Tableau 按下圖例上的醒目提示按鈕時，在活頁簿裡加一個醒目提示動作
+ * （「Highlight 1 (generated)」：來源與目標都是這張工作表——在 dashboard 上按的是那個 dashboard 上所有的工作表、
+ * 選取時執行、比對的欄位就是圖例的欄位；寫法取自公開的 .twb）。
+ * 回傳這張工作表上（在 dashboard 上看時連同那個 dashboard 的）這樣的動作所比對的欄位鍵。
+ */
+function generatedLegendKeys(ir: IR, worksheet: string, dashboard?: string): Map<string, Action> {
+  const found = new Map<string, Action>();
+  const sheet = ir.worksheets.find((w) => w.id === worksheet);
+  const fields = ir.datasources.find((d) => d.id === sheet?.datasource)?.fields ?? [];
+  for (const action of ir.actions ?? []) {
+    const names = action.highlight?.fields ?? [];
+    if (action.kind !== "highlight" || action.activation !== "select" || names.length !== 1) continue;
+    if (action.dashboard !== null && action.dashboard !== dashboard) continue;
+    if (!action.sources.includes(worksheet) || !action.targets.includes(worksheet)) continue;
+    const id = names[0] === "Measure Names" ? MEASURE_NAMES : fields.find((f) => f.caption === names[0])?.id;
+    if (id !== undefined) found.set(id, action);
+  }
+  return found;
+}
+
+/** 這張工作表上各圖例醒目提示的模式：欄位鍵 → 是否雙向（報表的設定，加上檢視者用圖例上的按鈕改的）。 */
+export function legendModes(ir: IR, view: ViewState, worksheet: string, dashboard?: string): Record<string, boolean> {
+  const modes: Record<string, boolean> = {};
+  for (const key of generatedLegendKeys(ir, worksheet, dashboard).keys()) modes[key] = true;
+  return { ...modes, ...(view.legendTwoWay?.[worksheet] ?? {}) };
+}
+
+/** 檢視者按了圖例上的醒目提示按鈕：這個圖例改成雙向或單向。 */
+export function setLegendMode(view: ViewState, worksheet: string, key: string, twoWay: boolean): ViewState {
+  return { ...view, legendTwoWay: { ...view.legendTwoWay, [worksheet]: { ...(view.legendTwoWay?.[worksheet] ?? {}), [key]: twoWay } } };
+}
+
+/**
+ * 圖例上醒目的項目（dashboard 的圖例區塊用）：點圖例選的，加上雙向的圖例在檢視上選取的標記所屬的項目
+ * （selection：工作表畫圖時回報的，見 WorksheetView 的 onLegendSelection）。
+ */
+export function legendActive(view: ViewState, worksheet: string, selection: Record<string, Scalar[]> | undefined): Record<string, Scalar[]> {
+  const active: Record<string, Scalar[]> = { ...(view.legendHighlights?.[worksheet] ?? {}) };
+  for (const [key, values] of Object.entries(selection ?? {})) {
+    const now = active[key] ?? [];
+    active[key] = [...now, ...values.filter((v) => !now.some((n) => n === v))];
+  }
+  return active;
 }
 
 /** 檢視器自己的網址選項（篩選組合、裝置版面）：不是欄位的篩選；與 tmig.verify.cases.URL_OPTIONS 相同。 */
@@ -446,9 +514,22 @@ export function highlightsFor(ir: IR, worksheet: string, view: ViewState): Mark[
   const targetFields = fieldsOf(worksheet);
   const byCaption = new Map(targetFields.map((f) => [f.caption, f.id]));
   const result: Mark[] = [];
+  // 檢視者把圖例改成單向：作者開雙向時自動產生的醒目提示動作在這張工作表上不作用
+  const off = new Set<string>();
+  for (const key of Object.keys(view.legendTwoWay?.[worksheet] ?? {})) {
+    if (view.legendTwoWay?.[worksheet]?.[key] !== false) continue;
+    for (const action of ir.actions ?? []) {
+      const names = action.highlight?.fields ?? [];
+      if (action.kind !== "highlight" || names.length !== 1 || !action.sources.includes(worksheet)) continue;
+      const fields = ir.datasources.find((d) => d.id === target.datasource)?.fields ?? [];
+      const id = names[0] === "Measure Names" ? MEASURE_NAMES : fields.find((f) => f.caption === names[0])?.id;
+      if (id === key) off.add(action.id);
+    }
+  }
   for (const action of ir.actions ?? []) {
     const fired = view.highlights?.[action.id];
     if (action.kind !== "highlight" || !fired || !action.targets.includes(worksheet)) continue;
+    if (off.has(action.id) && fired.sheet === worksheet) continue;
     const sourceFields = new Map(fieldsOf(fired.sheet).map((f) => [f.id, f.caption]));
     const wanted = new Set(action.highlight?.fields ?? []);
     for (const mark of fired.marks) {

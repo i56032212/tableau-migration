@@ -238,3 +238,65 @@ def test_workbook_theme_and_hidden_indicator(tmp_path: Path) -> None:
         i.reason.startswith("活頁簿佈景主題「Classic」：新平台以預設佈景主題呈現")
         for i in ir.ignored
     )
+
+
+def test_sort_controls_hidden(tmp_path: Path) -> None:
+    """工作表選單取消「顯示排序控制項」：<view><hide-sort-controls /> → Worksheet.sort_controls 為 False
+    （https://github.com/Khushbooo123/Tableau 的 EV Analysis-Tableau.twb 等，2024.2；預設沒有這個元素）。"""
+    flt = (
+        f"<filter class='categorical' column='{ref('none:Region:nk')}'>"
+        "<groupfilter function='level-members' level='[none:Region:nk]' /></filter>"
+    )
+    hidden = _regions_sheet("Hidden", view_extra=flt + "<hide-sort-controls />")
+    xml = b.workbook(worksheets=hidden + _regions_sheet("Shown", view_extra=flt))
+    ir = parse(tmp_path, xml)
+    assert reasons(ir) == []
+    assert {w.name: w.sort_controls for w in ir.worksheets} == {"Hidden": False, "Shown": True}
+
+
+def test_wildcard_match_card(tmp_path: Path) -> None:
+    """卡片類型是「萬用字元比對」（mode='pattern'）的一般篩選：字串欄位是萬用字元比對的卡片（輸入文字），
+    其他型別照舊是輸入值的控制項。"""
+    board = f"""
+    <dashboard name='Board'>
+      <size maxheight='600' maxwidth='800' minheight='600' minwidth='800' sizing-mode='fixed' />
+      <zones>
+        <zone h='100000' id='1' type-v2='layout-basic' w='100000' x='0' y='0'>
+          <zone h='40000' id='2' name='With Region' w='100000' x='0' y='0' />
+          <zone h='20000' id='3' mode='pattern' name='With Region' param='{ref("none:Region:nk")}' type-v2='filter' w='50000' x='0' y='40000' />
+          <zone h='20000' id='4' mode='typein' name='With Region' param='{ref("none:Region:nk")}' type-v2='filter' w='50000' x='50000' y='40000' />
+        </zone>
+      </zones>
+    </dashboard>"""
+    flt = (
+        f"<filter class='categorical' column='{ref('none:Region:nk')}'>"
+        "<groupfilter function='level-members' level='[none:Region:nk]' /></filter>"
+    )
+    xml = b.workbook(worksheets=_regions_sheet(view_extra=flt), dashboards=board)
+    ir = parse(tmp_path, xml)
+    assert reasons(ir) == []
+    zones = [z for z in iter_zones(ir.dashboards[0].zones) if z.kind == "filter"]
+    assert [z.control for z in zones] == ["wildcard", "type_in"]
+
+
+def test_generated_legend_highlight_action(tmp_path: Path) -> None:
+    """圖例上的醒目提示按鈕開了雙向：Tableau 在活頁簿裡加一個自動產生的醒目提示動作——來源與目標都是這張工作表、
+    選取時執行、比對圖例的欄位（https://github.com/Fast-Trips/fast-trips 的 VehicleLoads.twb、BayAreaMetro 的
+    Transit Validation.twb 等）。檢視器依這個動作決定圖例預設是雙向（web/src/state.ts 的 legendModes）。"""
+    action = """
+    <action caption='Highlight 1 (generated)' name='[Action1]'>
+      <activation auto-clear='true' type='on-select' />
+      <source type='sheet' worksheet='With Region' />
+      <command command='tsc:brush'>
+        <param name='field-captions' value='Region' />
+        <param name='target' value='With Region' />
+      </command>
+    </action>"""
+    xml = b.workbook(worksheets=_regions_sheet() + _regions_sheet("Other"), actions=action)
+    ir = parse(tmp_path, xml)
+    assert reasons(ir) == []
+    sheet = next(w.id for w in ir.worksheets if w.name == "With Region")
+    [found] = ir.actions
+    assert (found.kind, found.activation, found.dashboard) == ("highlight", "select", None)
+    assert (found.sources, found.targets) == ([sheet], [sheet])
+    assert found.highlight is not None and found.highlight.fields == ["Region"]

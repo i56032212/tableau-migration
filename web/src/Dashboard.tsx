@@ -5,7 +5,7 @@ import { type ColorScale, discreteColor, rampBackground } from "./colorScale";
 import { FilterControl, HighlighterControl, ParameterControl, SetControl } from "./Controls";
 import { cssColor, displaySize, hasZoneBox, layoutDashboard, zoneBoxStyle } from "./layout";
 import { deviceLayout, useDevice, withDeviceLayout } from "./device";
-import { MEASURE_NAMES_KEY } from "./headerDrag";
+import { legendMember } from "./headerDrag";
 import { PageControl, pagesOf } from "./PageControl";
 import { applyPageSetup, loadPageSetup } from "./PageSetup";
 import {
@@ -20,11 +20,15 @@ import {
   runActions,
   keepMarks,
   pendingTitle,
+  setCard,
   setDrill,
+  setLegendMode,
   setSort,
   sourceActions,
   stateFor,
+  legendActive,
   legendClicked,
+  legendModes,
   toggleLegendHighlight,
   tooltipStateFor,
   type ViewState,
@@ -48,7 +52,7 @@ import type {
 } from "./types";
 import type { ShapeLegend } from "./shapeImages";
 import { animationFor } from "./markAnimation";
-import { type MarkEvent, ShapeLegendView, visitSpecs, WorksheetView } from "./WorksheetView";
+import { LegendModeButton, type MarkEvent, ShapeLegendView, visitSpecs, WorksheetView } from "./WorksheetView";
 
 // Vega 預設的類別色（與 Vega-Lite 的 nominal 顏色相同）
 
@@ -131,6 +135,12 @@ export function DashboardView({ workbook, ir, dashboard: base, view, onView, onN
   }, []);
 
   useEffect(() => setRenders({}), [workbook, dashboard.id]);
+  // 雙向的圖例：各工作表上選取的標記所屬的圖例項目（圖例區塊跟著醒目）
+  const [legendSelection, setLegendSelection] = useState<Record<string, Record<string, Scalar[]>>>({});
+  const onLegendSelection = useCallback((worksheet: string, values: Record<string, Scalar[]>) => {
+    setLegendSelection((current) => ({ ...current, [worksheet]: values }));
+  }, []);
+  useEffect(() => setLegendSelection({}), [workbook, dashboard.id]);
 
   const setFilter = (worksheet: string, key: string, value: FilterValue) =>
     onView({ ...view, sheetFilters: applyFilter(ir, view.sheetFilters, worksheet, key, value) });
@@ -377,6 +387,8 @@ export function DashboardView({ workbook, ir, dashboard: base, view, onView, onN
                 // 與 Tableau 相同，dashboard 上的工作表不畫圖例（圖例是另外的區塊）
                 hideLegend
                 onRendered={onRendered}
+                legendSelection={legendSelection}
+                onLegendSelection={onLegendSelection}
                 onMarks={zone.worksheet && hasActions(zone.worksheet) ? (e) => onMarks(zone.worksheet!, e) : undefined}
                 setFilter={setFilter}
                 setParameter={setParameter}
@@ -449,6 +461,9 @@ interface ZoneProps {
   renders: Record<string, RenderResponse>;
   hideLegend: boolean;
   onRendered: (response: RenderResponse) => void;
+  /** 雙向的圖例：各工作表上選取的標記所屬的圖例項目（工作表 id → 欄位鍵 → 值） */
+  legendSelection: Record<string, Record<string, Scalar[]>>;
+  onLegendSelection: (worksheet: string, values: Record<string, Scalar[]>) => void;
   onMarks?: (event: MarkEvent) => void;
   setFilter: (worksheet: string, key: string, value: FilterValue) => void;
   setParameter: (id: string, value: Scalar) => void;
@@ -469,6 +484,8 @@ function ZoneContent({
   renders,
   hideLegend,
   onRendered,
+  legendSelection,
+  onLegendSelection,
   onMarks,
   setFilter,
   setParameter,
@@ -503,6 +520,9 @@ function ZoneContent({
             const next = legendClicked(view, zone.worksheet!, key, value, additive);
             if (next !== view) onView(next);
           }}
+          legendModes={legendModes(ir, view, zone.worksheet!, dashboard.id)}
+          onLegendMode={(key, twoWay) => onView(setLegendMode(view, zone.worksheet!, key, twoWay))}
+          onLegendSelection={(values) => onLegendSelection(zone.worksheet!, values)}
         />
       );
     case "filter":
@@ -516,6 +536,9 @@ function ZoneContent({
           onChange={(key, value) => setFilter(zone.worksheet!, key, value)}
           // 檢視者可以在篩選卡的選單改成只顯示相關的值：一律帶著這張工作表目前的狀態
           query={stateFor(ir, zone.worksheet!, view)}
+          card={view.cards?.[zone.worksheet!]}
+          onCard={(key, choice) => onView(setCard(view, zone.worksheet!, key, choice))}
+          dates={renders[zone.worksheet!]?.relative_dates}
         />,
       );
     case "parameter": {
@@ -538,8 +561,10 @@ function ZoneContent({
           workbook={workbook}
           response={renders[zone.worksheet!]}
           kind={zone.legend}
-          active={view.legendHighlights?.[zone.worksheet!]}
+          active={legendActive(view, zone.worksheet!, legendSelection[zone.worksheet!])}
           onPick={(key, value, additive) => onView(toggleLegendHighlight(view, zone.worksheet!, key, value, additive))}
+          modes={legendModes(ir, view, zone.worksheet!, dashboard.id)}
+          onMode={(key, twoWay) => onView(setLegendMode(view, zone.worksheet!, key, twoWay))}
         />
       );
     case "page":
@@ -660,22 +685,14 @@ function DashboardButton({
   );
 }
 
-/** 圖例的項目（顯示的文字）是哪個欄位的哪個值；Measure Names 的圖例是量值在 Measure Values 卡上的位置。 */
-function legendMember(spec: Record<string, any>, field: string, label: string): { key: string; value: Scalar } | null {
-  const dimensions = (spec.usermeta?.dimensions ?? {}) as Record<string, string>;
-  const row = (spec.data.values as Record<string, unknown>[]).find((r) => String(r[field]) === label);
-  if (!row) return null;
-  if (field === "__mn") return "__mn_i" in row ? { key: MEASURE_NAMES_KEY, value: row.__mn_i as Scalar } : null;
-  const column = field in dimensions ? field : field.endsWith("_label") && field.slice(0, -6) in dimensions ? field.slice(0, -6) : null;
-  return column ? { key: dimensions[column], value: (row[column] ?? null) as Scalar } : null;
-}
-
 function Legend({
   workbook,
   response,
   kind,
   active,
   onPick,
+  modes,
+  onMode,
 }: {
   workbook: string;
   response: RenderResponse | undefined;
@@ -684,11 +701,16 @@ function Legend({
   active?: Record<string, Scalar[]>;
   /** 點了項目：醒目提示這個值的標記（additive：按住 Ctrl／⌘／Shift） */
   onPick?: (key: string, value: Scalar, additive: boolean) => void;
+  /** 圖例醒目提示的模式：欄位鍵 → 是否雙向 */
+  modes?: Record<string, boolean>;
+  /** 按了圖例上的醒目提示按鈕（切換單向、雙向） */
+  onMode?: (key: string, twoWay: boolean) => void;
 }) {
   const spec = response?.spec as Record<string, any> | undefined;
   // 形狀的圖例：各成員的形狀（內建的形狀或自訂的圖片）
   const shapes = spec?.usermeta?.shape_legend as ShapeLegend | undefined;
-  if (kind === "shape" && shapes) return <ShapeLegendView workbook={workbook} legend={shapes} />;
+  if (kind === "shape" && shapes && spec)
+    return <ShapeLegendView workbook={workbook} legend={shapes} picking={onPick ? { spec, active, onPick, modes, onMode } : undefined} />;
   // 參考線、色帶等圖層包住主圖時，顏色在第一個依欄位著色的圖層（色帶的顏色是固定值）
   let color: Record<string, any> | undefined;
   if (spec)
@@ -736,9 +758,15 @@ function Legend({
   const members = values.map((v) => (onPick ? legendMember(spec, field, v) : null));
   const lit = (member: { key: string; value: Scalar } | null) =>
     member !== null && (active?.[member.key] ?? []).some((x) => JSON.stringify(x) === JSON.stringify(member.value));
+  const legendKey = members.find((m) => m !== null)?.key;
   return (
     <div className="legend" data-highlighting={members.some(lit) ? "true" : undefined}>
-      <div className="legend-title">{color.title}</div>
+      <div className="legend-title">
+        {color.title}
+        {onMode && legendKey !== undefined && (
+          <LegendModeButton twoWay={modes?.[legendKey] === true} onToggle={() => onMode(legendKey, modes?.[legendKey] !== true)} />
+        )}
+      </div>
       {values.map((v, i) => {
         const member = members[i];
         if (!member || !onPick) {

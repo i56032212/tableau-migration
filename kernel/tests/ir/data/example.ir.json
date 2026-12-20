@@ -410,9 +410,11 @@
             "table_calc": null
           },
           "nested": false,
-          "manual_values": []
+          "manual_values": [],
+          "scope": []
         }
       ],
+      "sort_controls": true,
       "table_calcs": [
         {
           "id": "tc_running_sales",
@@ -641,6 +643,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,

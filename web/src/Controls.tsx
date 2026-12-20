@@ -13,6 +13,7 @@ import {
   PERIODS,
   relativeOf,
   selectedValues,
+  type CardChoice,
 } from "./state";
 import type { FilterValue, IR, Parameter, PatternValue, QueryState, RelativeValue, Scalar, SetValue, Zone } from "./types";
 import { parseWildcard, patternOf, WILDCARD_MATCHES } from "./wildcard";
@@ -25,6 +26,11 @@ interface FilterProps {
   onChange: (key: string, value: FilterValue) => void;
   /** 「只顯示相關的值」的控制項：這張工作表目前的查詢狀態（其他篩選改變時重新取得可選值） */
   query?: QueryState;
+  /** 檢視者在篩選卡的選單選的「顯示的值」：欄位鍵 → 選的項目；記在檢視狀態裡 */
+  card?: Record<string, CardChoice>;
+  onCard?: (key: string, choice: CardChoice) => void;
+  /** 相對日期篩選實際的日期範圍（這張工作表查詢的回應）：欄位鍵 → 開始與結束日 */
+  dates?: Record<string, { start: string; end: string }>;
 }
 
 /**
@@ -81,6 +87,12 @@ export function FilterControl(props: FilterProps) {
   const { ir, zone } = props;
   const control = zone.control ?? "multi_list";
   if (control === "relative_date") return <RelativeDateControl {...props} />;
+  // 卡片類型是萬用字元比對的一般篩選：輸入文字（還沒輸入時是所有的值）。只用在字串欄位上，其他型別是輸入值
+  if (control === "wildcard") {
+    const data = ir.datasources.flatMap((d) => d.fields).find((f) => f.id === zone.field?.field);
+    if (data?.datatype === "string" && !zone.field?.date) return <WildcardControl {...props} original={null} />;
+    return <SelectionControl {...props} zone={{ ...zone, control: "type_in" }} />;
+  }
   if (control === "condition") {
     const use = zone.field!;
     const filter = findFilter(ir, zone.worksheet!, fieldKey(use));
@@ -249,7 +261,7 @@ function relativeFor(period: RelativeValue["period"], choice: RelativeChoice, n:
  * （年、季、月、週、日）與範圍（上一期、本期、下一期、本期至今、最近 N 期、接下來 N 期），選了就套用。
  * 基準日不變（作者設定的固定日期，或今天）。
  */
-function RelativeDateControl({ ir, zone, state, onChange }: FilterProps) {
+function RelativeDateControl({ ir, zone, state, onChange, dates }: FilterProps) {
   const use = zone.field!;
   // 相對日期篩選一律以日期本身計算（與欄位實例的日期部分無關）
   const key = fieldKey({ ...use, date: null });
@@ -291,6 +303,9 @@ function RelativeDateControl({ ir, zone, state, onChange }: FilterProps) {
     ...(value.period === "day" ? [] : ([["to_date", `${current}至今`]] as [RelativeChoice, string][])),
   ];
   const group = `relative-${zone.id}`;
+  // 實際的日期範圍（Tableau 的篩選卡選單會顯示）：查詢回來才知道，改了設定之後等新的結果
+  const found = dates?.[key];
+  const range = found ? (found.end < found.start ? "（沒有符合的日期）" : `${dateText(found.start)} – ${dateText(found.end)}`) : null;
   const amount = (which: "last_n" | "next_n", label: string) => (
     <label>
       <input type="radio" name={group} checked={choice === which} onChange={() => apply(value.period, which, n)} />
@@ -321,6 +336,7 @@ function RelativeDateControl({ ir, zone, state, onChange }: FilterProps) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${title}：${describeRelative(value)}`}
+        title={range ?? undefined}
         onClick={() => setOpen(!open)}
       >
         <span className="summary">{describeRelative(value)}</span>
@@ -328,6 +344,11 @@ function RelativeDateControl({ ir, zone, state, onChange }: FilterProps) {
       </button>
       {open && (
         <div className="card-popup relative-popup" role="dialog" aria-label={`${title} 的相對日期`} style={popup ?? { visibility: "hidden" }}>
+          {range && (
+            <div className="relative-range" aria-label="日期範圍">
+              {range}
+            </div>
+          )}
           <div className="relative-periods" role="group" aria-label="期間">
             {RELATIVE_PERIODS.map(([period, label]) => (
               <button
@@ -354,6 +375,12 @@ function RelativeDateControl({ ir, zone, state, onChange }: FilterProps) {
   );
 }
 
+/** ISO 日期 → 2024/1/5（不補零，與檢視器其他地方的日期寫法相同）。 */
+function dateText(iso: string): string {
+  const [year, month, day] = iso.slice(0, 10).split("-").map(Number);
+  return `${year}/${month}/${day}`;
+}
+
 const NO_PATTERN: PatternValue = { match: "contains", text: "", exclude: false };
 
 /**
@@ -369,6 +396,8 @@ function WildcardControl({ ir, zone, state, onChange, original }: FilterProps & 
   // 別處改了（還原、套用自訂檢視）時輸入框跟著改
   useEffect(() => setText(value.text), [value.text]);
   const commit = (next: PatternValue) => {
+    // 輸入的 * 已經換成比對方式：輸入框留下文字本身（文字沒變、只有比對方式變的時候也是）
+    setText(next.text);
     if (next.match !== value.match || next.text !== value.text || next.exclude !== value.exclude) onChange(key, { pattern: next });
   };
   const label = WILDCARD_MATCHES.find(([match]) => match === value.match)?.[1] ?? "包含";
@@ -433,7 +462,7 @@ function WildcardControl({ ir, zone, state, onChange, original }: FilterProps & 
   );
 }
 
-function SelectionControl({ ir, workbook, zone, state, onChange, query, shown }: FilterProps & { shown?: string }) {
+function SelectionControl({ ir, workbook, zone, state, onChange, query, shown, card, onCard }: FilterProps & { shown?: string }) {
   const use = zone.field!;
   const key = fieldKey(use);
   const control = zone.control ?? "multi_list";
@@ -446,10 +475,14 @@ function SelectionControl({ ir, workbook, zone, state, onChange, query, shown }:
   const options = zone.options ?? {};
   // 只顯示相關的值、內容中的所有值：帶著工作表上其他篩選目前的狀態（自己的選取不算）；檢視者可以在篩選卡的
   // 選單改（只在這個畫面上，不存進報表）
-  const [scopeChoice, setScopeChoice] = useState<"all" | "relevant" | "context" | null>(null);
-  const scope = scopeChoice ?? (zone.relevant ? "relevant" : options.context_values ? "context" : "all");
+  // （選的項目記在檢視狀態裡，跟著分享連結與自訂檢視；沒有接上檢視狀態的地方只記在這個元件裡）
+  const [local, setLocal] = useState<CardChoice>({});
+  const choice = onCard ? (card?.[key] ?? {}) : local;
+  const setScopeChoice = (next: "all" | "relevant" | "context") => (onCard ? onCard(key, { scope: next }) : setLocal({ scope: next }));
+  const scope = choice.scope ?? (zone.relevant ? "relevant" : options.context_values ? "context" : "all");
   const scoped = scope === "all" ? null : scope;
-  // 選單選了「排除值」：與作者開了「顯示包含／排除」相同，勾選的是要排除的值
+  // 選單選了「排除值」：與作者開了「顯示包含／排除」相同，勾選的是要排除的值。套用之後檢視狀態裡這個欄位就是排除
+  // （不必另外記）；這裡記的是還沒套用（有「套用」按鈕的卡片）的那一段
   const [excludeChosen, setExcludeChosen] = useState(false);
   const relevant = useMemo(() => {
     if (!scoped || isRange || !query || !zone.worksheet) return null;

@@ -504,14 +504,38 @@ export interface SortValue {
   field: string;
   by: string | null;
   order: "asc" | "desc" | null;
+  /** 依量值排序時是否為巢狀排序（預設是）：從欄位標籤選一個量值排序時不是 */
+  nested?: boolean;
+  /** 從標題排序：排序值只取這些維度成員的資料 */
+  within?: SortMember[];
+}
+
+/** 從標題排序時限定的維度成員 */
+export interface SortMember {
+  key: string;
+  value: Scalar;
 }
 
 /** 檢視上可以放排序圖示的地方與目前的排序（tmig.planner.viewsort 的 sort_info） */
 export interface SortInfo {
+  /** 作者有沒有關掉排序控制項（工作表選單的「顯示排序控制項」）；false 時沒有任何圖示 */
+  enabled?: boolean;
   /** 量值的座標軸：key 是量值的欄位鍵，field、label 是被排序的維度 */
   axes: { key: string; shelf: "rows" | "columns"; field: string; label: string; order: "asc" | "desc" | null }[];
-  /** 離散維度的欄位標籤：依字母順序 */
-  labels: { key: string; shelf: "rows" | "columns"; field: string; label: string; order: "asc" | "desc" | null }[];
+  /** 離散維度的欄位標籤：依字母順序（order），或從選單選一個量值（choices）排序——by 是目前依哪一個量值 */
+  labels: {
+    key: string;
+    shelf: "rows" | "columns";
+    field: string;
+    label: string;
+    order: "asc" | "desc" | null;
+    choices?: { key: string; label: string }[];
+    by?: { key: string; order: "asc" | "desc" } | null;
+  }[];
+  /** 維度成員的標題：shelf 上這些維度（keys，由外層到內層）的標題可以排序對面架上的維度 field，依量值 by */
+  headers?: { shelf: "rows" | "columns"; keys: string[]; field: string; label: string; by: string; by_label: string }[];
+  /** 目前限定成員的排序（從標題排的） */
+  scoped?: { field: string; by: string; order: "asc" | "desc"; within: SortMember[] }[];
   /** Measure Names 的標題：各量值的欄位鍵（依 Measure Values 卡上的順序）與被排序的維度 */
   measure_names: {
     shelf: "rows" | "columns";
@@ -682,6 +706,8 @@ export interface RenderResponse {
   drill?: DrillControl[];
   /** 檢視上可以排序的座標軸、欄位標籤與目前的排序 */
   sorting?: SortInfo | null;
+  /** 相對日期篩選實際的日期範圍：欄位鍵 → 開始與結束日（含） */
+  relative_dates?: Record<string, { start: string; end: string }>;
   /** 工具提示中的工作表 */
   tooltip_sheets?: TooltipSheetInfo[];
   table?: { keys: string[]; headers: string[]; rows: string[][]; raw: string[][]; roles?: string[] };

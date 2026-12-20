@@ -3398,6 +3398,15 @@ def test_custom_image_shapes_in_editor_and_viewer(engine: str, tmp_path: Path) -
         assert (
             page.locator(".dashboard .worksheet-body .shape-legend").count() == 0
         )  # 圖表裡不再畫一次
+        # 形狀的圖例也可以點：這個項目醒目、其餘淡化，再點一次取消
+        east = zone_legend.locator(".legend-item", has_text="East")
+        expect(east).to_have_attribute("aria-pressed", "false")
+        east.click()
+        expect(east).to_have_attribute("aria-pressed", "true")
+        expect(zone_legend).to_have_attribute("data-highlighting", "true")
+        expect(zone_legend.locator(".legend-item", has_text="West")).to_have_css("opacity", "0.45")
+        east.click()
+        expect(east).to_have_attribute("aria-pressed", "false")
 
         # 形狀上沒有欄位：所有標記的形狀（圖片），再改成內建的叉號
         page.goto(f"{engine}/w/demo/edit/{ws}")

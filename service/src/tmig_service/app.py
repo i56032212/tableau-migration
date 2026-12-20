@@ -69,6 +69,7 @@ from tmig.planner.state import (
     QueryState,
     StateError,
     parse_key,
+    relative_ranges,
     with_page_history,
     with_viewport,
 )
@@ -1379,6 +1380,8 @@ def create_app(
             "skipped": query.state.skipped,
             "drill": drill,
             "sorting": sorting,
+            # 相對日期篩選實際的日期範圍（篩選卡上顯示）
+            "relative_dates": relative_ranges(ir, sheet, state),
             "tooltip_sheets": tooltip_sheets,
             # 叢集與預測的模型摘要（編輯器的「描述叢集」「描述預測」）；趨勢線的在 spec.usermeta.trends
             "describe": _plain(query.analytics.details) if query.analytics is not None else {},

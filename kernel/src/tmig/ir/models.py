@@ -1349,6 +1349,14 @@ class TableCalc(IRModel):
         return self
 
 
+class SortScope(IRModel):
+    """依欄位排序時排序值只取另一個維度的某個成員的資料（從檢視的標題排序：例如列是子類別、欄是地區時，
+    點「東部」那一欄的排序圖示，子類別依東部的量值排序）。"""
+
+    use: FieldUse = Field(description="限定的維度（欄、列架上的離散維度）")
+    value: Scalar = Field(description="限定的成員")
+
+
 class Sort(IRModel):
     field: Id = Field(description="被排序的維度欄位")
     kind: Literal["by_field", "alphabetic", "manual", "data_source"]
@@ -1360,6 +1368,11 @@ class Sort(IRModel):
         "每個值之內各自計算（各窗格各自排序）；預設以這個維度所有資料的值排序，各窗格的順序相同",
     )
     manual_values: list[Scalar] = Field(default_factory=list, description="kind 為 manual 時的順序")
+    scope: list[SortScope] = Field(
+        default_factory=list,
+        description="kind 為 by_field 時：排序值只取這些維度成員的資料（從標題排序，見 SortScope）；"
+        "空的是所有資料。目前只由檢視者在檢視上的排序產生（.twb 存出的寫法沒有樣本，解析器不寫）",
+    )
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -1367,6 +1380,8 @@ class Sort(IRModel):
             raise ValueError("只有 kind 為 by_field 時必須、也只能指定 by")
         if self.nested and self.kind != "by_field":
             raise ValueError("只有依欄位排序可以是巢狀排序")
+        if self.scope and self.kind != "by_field":
+            raise ValueError("只有依欄位排序可以限定成員")
         if (self.kind == "manual") != bool(self.manual_values):
             raise ValueError("只有 kind 為 manual 時必須、也只能指定 manual_values")
         return self
@@ -2182,10 +2197,12 @@ ControlType = Literal[
     "single_slider",
     "date_range",
     "type_in",
+    "wildcard",
     "relative_date",
     "condition",
 ]
-"""篩選控制項；relative_date、condition 為顯示目前的相對日期或條件（檢視器尚不能修改）。"""
+"""篩選控制項。wildcard 是「萬用字元比對」的卡片（輸入文字，名稱符合的值留下）；relative_date、condition
+是相對日期與條件篩選的卡片（檢視者可以改期間；條件是萬用字元比對時輸入文字，其他的條件選成員）。"""
 
 
 class ControlOptions(IRModel):
@@ -2325,6 +2342,11 @@ class Worksheet(IRModel):
     )
     filters: list[Filter] = Field(default_factory=list)
     sorts: list[Sort] = Field(default_factory=list)
+    sort_controls: bool = Field(
+        default=True,
+        description="檢視上的排序圖示（工作表選單的「顯示排序控制項」）：False 時檢視者滑到座標軸、標題與"
+        "欄位標籤上不會出現排序圖示（.twb 的 <view><hide-sort-controls />）",
+    )
     table_calcs: list[TableCalc] = Field(default_factory=list)
     annotations: list[Annotation] = Field(
         default_factory=list, description="註解（標記、點、區域）：只影響圖表"

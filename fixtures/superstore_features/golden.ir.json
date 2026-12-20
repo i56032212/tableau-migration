@@ -2058,6 +2058,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -2290,6 +2291,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -2501,6 +2503,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -2721,6 +2724,7 @@
       ],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -2936,6 +2940,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -3217,6 +3222,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -3422,6 +3428,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [
         {
           "id": "tc_percent_of_total_sales",
@@ -3620,6 +3627,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [
         {
@@ -3861,6 +3869,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -4063,6 +4072,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -4281,6 +4291,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -4461,6 +4472,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -4641,6 +4653,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -4813,6 +4826,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -5014,6 +5028,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -5212,6 +5227,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -5410,6 +5426,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -5612,6 +5629,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -5803,6 +5821,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [
         {
           "id": "tc_percent_difference_sales",
@@ -6022,6 +6041,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -6201,6 +6221,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -6460,6 +6481,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -6746,6 +6768,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [
         {
           "id": "tc_moving_sales",
@@ -7081,6 +7104,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -7365,6 +7389,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -7584,6 +7609,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -7762,6 +7788,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -7963,6 +7990,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -8143,6 +8171,7 @@
       "measure_aliases": [],
       "filters": [],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -8362,6 +8391,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -8580,6 +8610,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,

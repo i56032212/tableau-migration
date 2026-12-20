@@ -507,3 +507,56 @@ def test_render_with_viewer_sort_and_filter_cards(client: TestClient) -> None:
         "filters": {"f_order_date": {"relative": {"period": "day", "first": 2, "last": 1}}}
     }
     assert client.post(recent, json=backwards).status_code == 422
+    # 相對日期篩選實際的日期範圍（篩選卡上顯示）：存檔的設定與檢視者改的
+    assert client.post(recent, json=state).json()["relative_dates"] == {
+        "f_order_date": {"start": "2024-01-01", "end": "2024-12-31"}
+    }
+    saved = client.post(recent, json={"today": "2024-12-31"}).json()["relative_dates"]
+    assert list(saved) == ["f_order_date"] and saved["f_order_date"]["end"] == "2024-12-31"
+    assert client.post(url, json={}).json()["relative_dates"] == {}
+
+
+def test_render_with_sorts_from_headers_and_field_labels(client: TestClient) -> None:
+    """從維度成員的標題排序（排序值只取那個成員的資料）與從欄位標籤選一個量值排序（不是巢狀）。"""
+    features = "/api/workbooks/superstore_features"
+    url = f"{features}/worksheets/ws_region_category_matrix/render"
+    data = client.post(url, json={}).json()
+    sorting = data["sorting"]
+    assert sorting["enabled"] is True and sorting["scoped"] == []
+    assert [(h["shelf"], h["keys"], h["field"], h["by"]) for h in sorting["headers"]] == [
+        ("columns", ["f_category"], "f_region", "sum(f_sales)"),
+        ("rows", ["f_region"], "f_category", "sum(f_sales)"),
+    ]
+    assert sorting["labels"][0]["choices"] == [{"key": "sum(f_sales)", "label": "SUM(Sales)"}]
+    keys = data["table"]["keys"]
+    region, category, sales = (keys.index(k) for k in ("f_region", "f_category", "sum(f_sales)"))
+    cells = {(r[region], r[category]): float(r[sales]) for r in data["table"]["raw"]}
+    within = [{"key": "f_category", "value": "Office Supplies"}]
+    sort = {"field": "f_region", "by": "sum(f_sales)", "order": "desc", "within": within}
+    data = client.post(url, json={"sorts": [sort]}).json()
+    order = list(dict.fromkeys(r[region] for r in data["table"]["raw"]))
+    assert order == sorted(order, key=lambda r: cells[(r, "Office Supplies")], reverse=True)
+    assert data["sorting"]["scoped"] == [
+        {"field": "f_region", "by": "sum(f_sales)", "order": "desc", "within": within}
+    ]
+    # 完整資料以同樣的狀態查得出來
+    full = client.post(
+        f"{features}/worksheets/ws_region_category_matrix/underlying",
+        json={"state": {"sorts": [sort]}, "limit": 5},
+    )
+    assert full.status_code == 200
+    # 不是對面架上的維度：不套用；限定的成員只收值
+    stale = {**sort, "within": [{"key": "f_region", "value": "West"}]}
+    assert client.post(url, json={"sorts": [stale]}).json()["sorting"]["scoped"] == []
+    bad = {**sort, "within": [{"key": "f_category", "formula": "1"}]}
+    assert client.post(url, json={"sorts": [bad]}).status_code == 422
+    # 欄位標籤選一個量值：不是巢狀排序，回應裡標在這個標籤上
+    flat = {"field": "f_region", "by": "sum(f_sales)", "order": "asc", "nested": False}
+    data = client.post(url, json={"sorts": [flat]}).json()
+    label = next(item for item in data["sorting"]["labels"] if item["field"] == "f_region")
+    assert label["by"] == {"key": "sum(f_sales)", "order": "asc"} and label["order"] is None
+    totals: dict[str, float] = {}
+    for (name, _), value in cells.items():
+        totals[name] = totals.get(name, 0.0) + value
+    order = list(dict.fromkeys(r[region] for r in data["table"]["raw"]))
+    assert order == sorted(order, key=lambda r: totals[r])

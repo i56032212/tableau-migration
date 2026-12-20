@@ -1166,9 +1166,11 @@
             "table_calc": null
           },
           "nested": false,
-          "manual_values": []
+          "manual_values": [],
+          "scope": []
         }
       ],
+      "sort_controls": true,
       "table_calcs": [
         {
           "id": "tc_running_total_sales",
@@ -1409,6 +1411,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -1622,6 +1625,7 @@
         }
       ],
       "sorts": [],
+      "sort_controls": true,
       "table_calcs": [],
       "annotations": [],
       "cluster": null,
@@ -1841,9 +1845,11 @@
             "table_calc": null
           },
           "nested": false,
-          "manual_values": []
+          "manual_values": [],
+          "scope": []
         }
       ],
+      "sort_controls": true,
       "table_calcs": [
         {
           "id": "tc_formula_f_calc_5418932014720188416",

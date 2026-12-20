@@ -47,7 +47,8 @@ FILTER_MODES: dict[str, ControlType] = {
     "radiolist": "single_list",
     "typein": "type_in",
     "type_in": "type_in",
-    "pattern": "type_in",
+    # 萬用字元比對的卡片：輸入文字（* 是萬用字元），不是輸入完整的值
+    "pattern": "wildcard",
     "typeinlist": "type_in",
 }
 PARAM_MODES: dict[str, ControlType] = {
@@ -590,21 +591,20 @@ def filter_control(
         return f"篩選控制項的欄位 {param} 在工作表「{name}」上沒有篩選"
     # Top N 篩選的控制項：選取的成員是 Top N 篩選「一般」頁的選取（排名前先選取），樣式與一般的類別篩選相同
     mode = element.get("mode")
+
+    def datatype() -> str | None:
+        # 次要資料源的篩選（Data Blending）：欄位在其他資料源中
+        for state in [*ctx.datasources.values(), sheet.ds]:
+            found = next((f for f in state.fields if f.id == use.field), None)
+            if found is not None:
+                return found.datatype
+        return None
+
     control: ControlType
     if filter_kind in ("relative_date", "condition"):
         control = filter_kind
     elif filter_kind == "range":
-        # 次要資料源的篩選（Data Blending）：欄位在其他資料源中
-        owner = next(
-            (
-                state
-                for state in ctx.datasources.values()
-                if any(f.id == use.field for f in state.fields)
-            ),
-            sheet.ds,
-        )
-        datatype = owner.field_by_id(use.field).datatype
-        is_date = datatype in ("date", "datetime") and use.date is None
+        is_date = datatype() in ("date", "datetime") and use.date is None
         control = "date_range" if is_date else "range_slider"
     elif mode is None:
         control = "multi_list"
@@ -612,6 +612,9 @@ def filter_control(
         control = "single_slider"
     elif mode in FILTER_MODES:
         control = FILTER_MODES[mode]
+        if control == "wildcard" and (datatype() != "string" or use.date is not None):
+            # 萬用字元比對只用在字串上；其他型別的欄位照舊是輸入值的控制項
+            control = "type_in"
     else:
         return f"篩選控制項的樣式 {mode} v0 不支援"
     return use, control

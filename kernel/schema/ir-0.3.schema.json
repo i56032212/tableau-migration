@@ -6829,6 +6829,7 @@
             "single_slider",
             "date_range",
             "type_in",
+            "wildcard",
             "relative_date",
             "condition"
           ],
@@ -7062,6 +7063,14 @@
           },
           "title": "Manual Values",
           "type": "array"
+        },
+        "scope": {
+          "description": "kind 為 by_field 時：排序值只取這些維度成員的資料（從標題排序，見 SortScope）；空的是所有資料。目前只由檢視者在檢視上的排序產生（.twb 存出的寫法沒有樣本，解析器不寫）",
+          "items": {
+            "$ref": "#/$defs/SortScope"
+          },
+          "title": "Scope",
+          "type": "array"
         }
       },
       "required": [
@@ -7069,6 +7078,43 @@
         "kind"
       ],
       "title": "Sort",
+      "type": "object"
+    },
+    "SortScope": {
+      "additionalProperties": false,
+      "description": "依欄位排序時排序值只取另一個維度的某個成員的資料（從檢視的標題排序：例如列是子類別、欄是地區時，\n點「東部」那一欄的排序圖示，子類別依東部的量值排序）。",
+      "properties": {
+        "use": {
+          "$ref": "#/$defs/FieldUse",
+          "description": "限定的維度（欄、列架上的離散維度）"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "限定的成員",
+          "title": "Value"
+        }
+      },
+      "required": [
+        "use",
+        "value"
+      ],
+      "title": "SortScope",
       "type": "object"
     },
     "SourceColumn": {
@@ -9262,6 +9308,12 @@
           "title": "Sorts",
           "type": "array"
         },
+        "sort_controls": {
+          "default": true,
+          "description": "檢視上的排序圖示（工作表選單的「顯示排序控制項」）：False 時檢視者滑到座標軸、標題與欄位標籤上不會出現排序圖示（.twb 的 <view><hide-sort-controls />）",
+          "title": "Sort Controls",
+          "type": "boolean"
+        },
         "table_calcs": {
           "items": {
             "$ref": "#/$defs/TableCalc"
@@ -10022,6 +10074,7 @@
                 "single_slider",
                 "date_range",
                 "type_in",
+                "wildcard",
                 "relative_date",
                 "condition"
               ],

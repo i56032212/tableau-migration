@@ -14,7 +14,7 @@ import pytest
 
 from tmig.data.executor import execute
 from tmig.ir import IR, load_ir
-from tmig.ir.models import ConditionFilter, RelativeDateFilter
+from tmig.ir.models import ConditionFilter, FieldUse, RelativeDateFilter
 from tmig.planner.drill import apply_drill
 from tmig.planner.state import (
     PatternValue,
@@ -22,6 +22,8 @@ from tmig.planner.state import (
     SortValue,
     StateError,
     apply_state,
+    relative_range,
+    relative_ranges,
     wildcard_condition,
 )
 from tmig.planner.viewsort import sort_info, with_sorts
@@ -361,3 +363,262 @@ def test_sort_info_lists_what_can_be_sorted(ir: IR) -> None:
     # 連續的日期軸沒有可以排序的維度
     line = next(w for w in ir.worksheets if w.id == "ws_monthly_sales_vs_profit")
     assert sort_info(ir, line)["axes"] == []
+
+
+MATRIX = "ws_region_category_matrix"
+# 這張工作表存檔時排除了兩格（West 的 Furniture、East 的 Technology）：排序值依排除之後的資料
+SHOWN = """(SELECT * FROM us_orders WHERE NOT (
+    ("Region" = 'West' AND "Category" = 'Furniture') OR ("Region" = 'East' AND "Category" = 'Technology')
+))"""
+
+
+def test_sort_from_a_header(ir: IR) -> None:
+    """標題上的排序：欄標題（Category 的成員）排序列上的 Region，排序值只取那一欄的資料；列標題排序欄上的
+    Category。沒有資料的成員排在最後。"""
+    orders: dict[str, list[str]] = {}
+    for category in ("Furniture", "Office Supplies", "Technology"):
+        for order in ("desc", "asc"):
+            sort = {
+                "field": "f_region",
+                "by": "sum(f_sales)",
+                "order": order,
+                "within": [{"key": "f_category", "value": category}],
+            }
+            rows = table(ir, MATRIX, {"sorts": [sort]}, "f_region")
+            got = list(dict.fromkeys(r[0] for r in rows))
+            want = [
+                r[0]
+                for r in oracle(
+                    f'SELECT "Region" FROM {SHOWN} WHERE "Category" = \'{category}\' '
+                    f'GROUP BY 1 ORDER BY SUM("Sales") {order}'
+                )
+            ]
+            # 這一欄沒有資料的 Region（被排除的那一格）排在最後
+            missing = [r for r in ("Central", "East", "South", "West") if r not in want]
+            assert got == [*want, *missing], (category, order)
+            orders[f"{category} {order}"] = got
+    # 各欄的順序不一樣（不是都依整列的合計排序）
+    assert len({tuple(v) for k, v in orders.items() if k.endswith("desc")}) > 1
+    # 列標題：South 那一列的量值排序欄上的 Category
+    sort = {
+        "field": "f_category",
+        "by": "sum(f_sales)",
+        "order": "desc",
+        "within": [{"key": "f_region", "value": "South"}],
+    }
+    rows = table(ir, MATRIX, {"sorts": [sort]}, "f_region", "f_category", "__order(columns)")
+    want = [
+        r[0]
+        for r in oracle(
+            f'SELECT "Category" FROM {SHOWN} WHERE "Region" = \'South\' '
+            'GROUP BY 1 ORDER BY SUM("Sales") DESC'
+        )
+    ]
+    assert [r[1] for r in rows if r[0] == "South"] == want
+    # 欄的順序（圖表依它排列各欄）也跟著排序
+    ranks = {category: rank for _, category, rank in rows}
+    assert sorted(ranks, key=lambda c: ranks[c]) == want
+    # 目前的排序：檢視器依 scoped 標出是哪一個標題
+    changed = with_sorts(ir, MATRIX, [SortValue.model_validate(sort)])
+    info = sort_info(changed, next(w for w in changed.worksheets if w.id == MATRIX))
+    assert info["scoped"] == [
+        {
+            "field": "f_category",
+            "by": "sum(f_sales)",
+            "order": "desc",
+            "within": [{"key": "f_region", "value": "South"}],
+        }
+    ]
+    assert info["headers"] == [
+        {
+            "shelf": "columns",
+            "keys": ["f_category"],
+            "field": "f_region",
+            "label": "Region",
+            "by": "sum(f_sales)",
+            "by_label": "SUM(Sales)",
+        },
+        {
+            "shelf": "rows",
+            "keys": ["f_region"],
+            "field": "f_category",
+            "label": "Category",
+            "by": "sum(f_sales)",
+            "by_label": "SUM(Sales)",
+        },
+    ]
+
+
+def test_sort_from_a_header_ignores_what_is_not_a_header(ir: IR) -> None:
+    """限定的成員要是對面架上的維度：同一個架上的、不在檢視上的、不是維度的都不套用（不會查不出來）。"""
+    plain = table(ir, MATRIX, {}, "f_region", "f_category")
+    for within in (
+        [{"key": "f_region", "value": "West"}],
+        [{"key": "f_segment", "value": "Consumer"}],
+        [{"key": "sum(f_sales)", "value": 1}],
+        [{"key": "f_category", "value": "Technology"}, {"key": "f_region", "value": "West"}],
+    ):
+        stale = {"field": "f_region", "by": "sum(f_sales)", "order": "desc", "within": within}
+        assert with_sorts(ir, MATRIX, [SortValue.model_validate(stale)]) is ir
+        assert table(ir, MATRIX, {"sorts": [stale]}, "f_region", "f_category") == plain
+    # 成員的值只當成值比對：引號不會變成 SQL
+    quoted = {
+        "field": "f_region",
+        "by": "sum(f_sales)",
+        "order": "desc",
+        "within": [{"key": "f_category", "value": "x' OR '1'='1"}],
+    }
+    rows = table(ir, MATRIX, {"sorts": [quoted]}, "f_region")
+    assert list(dict.fromkeys(r[0] for r in rows)) == ["Central", "East", "South", "West"]
+    with pytest.raises(ValueError, match="sql"):
+        SortValue.model_validate({**quoted, "within": [{"key": "f_category", "sql": "1"}]})
+
+
+def by_region(ir: IR) -> IR:
+    """列架改成 Region、Category 的長條圖（內層的 Category 在每個 Region 裡都出現）。"""
+    sheet = next(w for w in ir.worksheets if w.id == SUB)
+    rows = [FieldUse(field="f_region"), FieldUse(field="f_category")]
+    update = sheet.model_copy(update={"rows": rows})
+    return ir.model_copy(
+        update={"worksheets": [update if w.id == SUB else w for w in ir.worksheets]}
+    )
+
+
+def test_sort_from_a_field_label_by_a_measure(ir: IR) -> None:
+    """欄位標籤的選單選一個量值排序：不是巢狀排序——依這個維度所有資料的值，各窗格（外層的每個值）的順序相同；
+    從座標軸排序則是每個窗格各自排序。"""
+    changed = by_region(ir)
+    keys = ("f_region", "f_category", "sum(f_sales)")
+    overall = [
+        r[0]
+        for r in oracle('SELECT "Category" FROM us_orders GROUP BY 1 ORDER BY SUM("Sales") DESC')
+    ]
+    cells = oracle('SELECT "Region", "Category", SUM("Sales") FROM us_orders GROUP BY 1, 2')
+
+    def run(nested: bool) -> dict[str, list[Any]]:
+        sort = {"field": "f_category", "by": "sum(f_sales)", "order": "desc", "nested": nested}
+        parsed = QueryState.model_validate({"today": "2024-12-31", "sorts": [sort]})
+        result = execute(
+            DATA, worksheet_sql(with_sorts(changed, SUB, parsed.sorts), SUB, parsed).sql
+        )
+        index = [result.columns.index(k) for k in keys]
+        return by_category([tuple(row[i] for i in index) for row in result.rows])
+
+    flat = run(False)
+    assert list(flat) == ["Central", "East", "South", "West"]
+    for region, members in flat.items():
+        assert [m[0] for m in members] == overall, region
+    nested = run(True)
+    for region, members in nested.items():
+        wanted = sorted(
+            ((c, v) for r, c, v in cells if r == region), key=lambda pair: pair[1], reverse=True
+        )
+        assert [m[0] for m in members] == [w[0] for w in wanted], region
+    assert any([m[0] for m in members] != overall for members in nested.values())
+    # 欄位標籤的選單列出檢視上的量值；目前依哪一個排序（巢狀的是座標軸的排序，不算在標籤上）
+    sheet = next(w for w in changed.worksheets if w.id == SUB)
+    labels = sort_info(changed, sheet)["labels"]
+    assert isinstance(labels, list)
+    assert [(item["key"], item["choices"], item["by"]) for item in labels] == [
+        ("f_region", [{"key": "sum(f_sales)", "label": "SUM(Sales)"}], None),
+        ("f_category", [{"key": "sum(f_sales)", "label": "SUM(Sales)"}], None),
+    ]
+    for is_nested, by, axis in (
+        (False, {"key": "sum(f_sales)", "order": "asc"}, "asc"),
+        (True, None, "asc"),
+    ):
+        value = SortValue(field="f_category", by="sum(f_sales)", order="asc", nested=is_nested)
+        sorted_ir = with_sorts(changed, SUB, [value])
+        info = sort_info(sorted_ir, next(w for w in sorted_ir.worksheets if w.id == SUB))
+        assert info["labels"][1]["by"] == by  # type: ignore[index]
+        assert info["axes"][0]["order"] == axis  # type: ignore[index]
+
+
+def test_sort_controls_turned_off_by_the_author(ir: IR) -> None:
+    """作者取消「顯示排序控制項」的工作表：沒有排序圖示，檢視狀態帶來的排序也不套用。"""
+    sheet = next(w for w in ir.worksheets if w.id == SUB)
+    off = ir.model_copy(
+        update={
+            "worksheets": [
+                w.model_copy(update={"sort_controls": False}) if w.id == SUB else w
+                for w in ir.worksheets
+            ]
+        }
+    )
+    assert sort_info(ir, sheet)["enabled"] is True
+    assert sort_info(off, next(w for w in off.worksheets if w.id == SUB)) == {
+        "enabled": False,
+        "axes": [],
+        "labels": [],
+        "headers": [],
+        "measure_names": None,
+        "scoped": [],
+    }
+    sort = SortValue(field="f_sub_category", by="sum(f_sales)", order="desc")
+    assert with_sorts(off, SUB, [sort]) is off
+    assert with_sorts(ir, SUB, [sort]) is not ir
+
+
+RECENT = "ws_recent_sales_by_category"
+
+
+@pytest.mark.parametrize("period", ["year", "quarter", "month", "week", "day"])
+@pytest.mark.parametrize(
+    ("first", "last", "include_future"),
+    [
+        (0, 0, True),
+        (0, 0, False),
+        (-1, -1, True),
+        (1, 1, True),
+        (-2, 0, True),
+        (0, 3, True),
+        (-5, -2, True),
+    ],
+)
+@pytest.mark.parametrize("today", ["2024-12-31", "2024-02-29", "2023-01-01", "2024-07-10"])
+def test_relative_date_range_shown_on_the_card(
+    ir: IR, period: str, first: int, last: int, include_future: bool, today: str
+) -> None:
+    """篩選卡上顯示的日期範圍與查詢實際用的條件相同：以範圍直接篩選資料，數字與這張工作表查出來的一樣。"""
+    relative = {"period": period, "first": first, "last": last, "include_future": include_future}
+    state = {"today": today, "filters": {"f_order_date": {"relative": relative}}}
+    parsed = QueryState.model_validate(state)
+    sheet = next(w for w in ir.worksheets if w.id == RECENT)
+    found = relative_ranges(ir, sheet, parsed)
+    assert list(found) == ["f_order_date"]
+    start, end = found["f_order_date"]["start"], found["f_order_date"]["end"]
+    result = execute(DATA, worksheet_sql(ir, RECENT, parsed).sql)
+    index = [result.columns.index(k) for k in ("f_category", "sum(f_sales)")]
+    got = [tuple(row[i] for i in index) for row in result.rows]
+    want = oracle(
+        'SELECT "Category", SUM("Sales") FROM us_orders '
+        f"WHERE CAST(\"Order Date\" AS DATE) BETWEEN DATE '{start}' AND DATE '{end}' GROUP BY 1"
+    )
+    close(got, want)
+
+
+def test_relative_date_range_week_start_and_anchor(ir: IR) -> None:
+    """週的範圍依資料源的週起始日；篩選有固定的基準日時不看今天；不含未來時只到基準日。"""
+    sheet = next(w for w in ir.worksheets if w.id == RECENT)
+    original = next(f for f in sheet.filters if isinstance(f, RelativeDateFilter))
+    week = original.model_copy(update={"period": "week", "first": 0, "last": 0, "anchor": None})
+    # 2024-12-31 是星期二
+    assert [d.isoformat() for d in relative_range(week, "2024-12-31", "sunday")] == [
+        "2024-12-29",
+        "2025-01-04",
+    ]
+    assert [d.isoformat() for d in relative_range(week, "2024-12-31", "monday")] == [
+        "2024-12-30",
+        "2025-01-05",
+    ]
+    assert [d.isoformat() for d in relative_range(week, "2024-12-31", "wednesday")] == [
+        "2024-12-25",
+        "2024-12-31",
+    ]
+    anchored = week.model_copy(update={"period": "quarter", "first": -1, "anchor": "2023-05-20"})
+    assert [d.isoformat() for d in relative_range(anchored, "2024-12-31", "sunday")] == [
+        "2023-01-01",
+        "2023-06-30",
+    ]
+    to_date = anchored.model_copy(update={"include_future": False})
+    assert relative_range(to_date, "2024-12-31", "sunday")[1].isoformat() == "2023-05-20"

@@ -19,9 +19,10 @@ from typing import Any
 import pytest
 
 from tmig.data.executor import execute, format_value
-from tmig.ir import load_ir
+from tmig.ir import Action, HighlightAction, load_ir
 from tmig.planner.drill import apply_drill
 from tmig.planner.state import QueryState
+from tmig.planner.viewsort import with_sorts
 from tmig.sqlgen.query import worksheet_sql
 from tmig.verify.run import ensure_data
 from tmig_service.background import running_server
@@ -598,6 +599,11 @@ def lit(page: Any, sheet: str) -> set[str] | None:
     return {label for label, v in found.items() if v == "1"}
 
 
+def bars(marks: set[str]) -> set[str]:
+    """醒目的標記中的長條（長條上的標籤是另一個文字標記，說明裡多了標籤的欄位）。"""
+    return {m for m in marks if "_label: " not in m}
+
+
 def test_highlight_actions_and_highlighter(server: str) -> None:
     """L3：點選 Region Picker 的地區時 Region Category Matrix 中同一個地區的格子醒目（只比對 Region，
     不重新查詢）；醒目提示控制項輸入 Category；「篩選動作」dashboard 上滑過矩陣的格子時，其他工作表中
@@ -905,7 +911,11 @@ def test_filter_cards_the_viewer_can_change(server: str) -> None:
             "aria-pressed", "true"
         )
         expect(popup.get_by_label("最近", exact=False).first).to_be_checked()
+        # 選項上方是實際的日期範圍（基準日是 cases.yaml 的 today：2024-12-31）
+        dates = popup.locator(".relative-range")
+        expect(dates).to_have_text("2024/10/1 – 2024/12/31")
         body, data = changed(page, recent, popup.get_by_role("button", name="年", exact=True).click)
+        expect(dates).to_have_text("2022/1/1 – 2024/12/31")
         assert body["filters"]["f_order_date"]["relative"] == {
             "period": "year",
             "first": -2,
@@ -921,6 +931,8 @@ def test_filter_cards_the_viewer_can_change(server: str) -> None:
             "include_future": False,
         }
         expect(date.locator("button.dropdown .summary")).to_have_text("今年至今")
+        expect(dates).to_have_text("2024/1/1 – 2024/12/31")
+        expect(date.locator("button.dropdown")).to_have_attribute("title", "2024/1/1 – 2024/12/31")
         check_numbers(ir, recent, {**body, **today}, data, approx=True)
         # 最近 N 個期間：改數字就套用
         body, data = changed(page, recent, lambda: popup.get_by_label("最近幾年").fill("2"))
@@ -946,6 +958,12 @@ def test_filter_cards_the_viewer_can_change(server: str) -> None:
         expect(box).to_have_value("aa")
         expect(name.locator("fieldset")).to_have_attribute("data-match", "starts")
         check_numbers(ir, son, body, data, approx=True)
+        # 文字相同、只有 * 的位置不同（比對方式變了）：輸入框一樣只留文字
+        body, data = changed(page, son, lambda: type_text("*aa"))
+        assert body["filters"]["f_customer_name"]["pattern"]["match"] == "ends"
+        expect(box).to_have_value("aa")
+        body, data = changed(page, son, lambda: type_text("aa*"))
+        expect(box).to_have_value("aa")
         starts = sum(float(row[1]) for row in data["table"]["raw"])
         # 篩選卡的選單：比對方式改成包含、再改成排除
         name.hover()
@@ -997,11 +1015,72 @@ def test_filter_cards_the_viewer_can_change(server: str) -> None:
         )
         before = next(d for w, _, d in reversed(renders.items) if w == top)
         body, data = changed(page, top, sub.get_by_role("menuitemradio", name="排除值").click)
-        assert body["filters"]["f_sub_category"]["mode"] == "exclude"
-        assert body["filters"]["f_sub_category"]["values"], "原本勾選的值改成排除"
-        assert data["table"]["raw"] != before["table"]["raw"]
+        # 這張工作表原本的篩選就是排除 Phones（卡片以勾選其餘的值顯示）：改成排除值只是換成勾選要排除的值，
+        # 篩選本身不變，數字也不變（只比名稱：浮點數加總的最後幾位每次查詢可能不同）
+        assert body["filters"]["f_sub_category"] == {"mode": "exclude", "values": ["Phones"]}
+        assert [row[0] for row in data["table"]["raw"]] == [
+            row[0] for row in before["table"]["raw"]
+        ]
         check_numbers(ir, top, body, data, approx=True)
         expect(sub.locator("button.dropdown .summary")).to_contain_text("排除：")
+        # 選單選的「顯示的值」記在檢視狀態裡：「復原」一步回到排除之前（顯示的值還是相關的值），再一步回到所有的值
+        start = len(renders.items)
+        page.get_by_role("button", name="復原").click()
+        renders.wait_for(page, {top}, start)
+        assert "f_sub_category" not in renders.items[-1][1]["filters"]
+        sub.hover()
+        sub.get_by_role("button", name="Sub-Category 的選單").click()
+        expect(sub.get_by_role("menuitemradio", name="只顯示相關的值")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        page.keyboard.press("Escape")
+        asked = len(domains)
+        page.get_by_role("button", name="復原").click()
+        page.wait_for_timeout(500)
+        assert [d.get("scope") for d in domains[asked:]] == [None]
+        sub.hover()
+        sub.get_by_role("button", name="Sub-Category 的選單").click()
+        expect(sub.get_by_role("menuitemradio", name="資料庫中的所有值")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        page.keyboard.press("Escape")
+        assert errors == []
+
+        # 卡片類型是「萬用字元比對」的一般篩選（mode='pattern'，還沒輸入文字）：輸入方塊，輸入後照萬用字元比對
+        def as_wildcard(route: Any) -> None:
+            response = route.fetch()
+            data = response.json()
+            pending = [z for d in data["dashboards"] for z in d["zones"]]
+            while pending:
+                zone = pending.pop()
+                pending.extend(zone.get("children") or [])
+                if zone["id"] == "z17" and zone["kind"] == "filter":
+                    zone["control"] = "wildcard"
+            route.fulfill(response=response, json=data)
+
+        page.route("**/api/workbooks/superstore_features/ir", as_wildcard)
+        page.goto(f"{server}/w/superstore_features/d/{board.id}")
+        page.wait_for_function(
+            "document.querySelectorAll('.worksheet[data-loading=\"false\"]').length === 4"
+        )
+        page.wait_for_timeout(300)
+        sub = page.locator("[data-zone='z17']")
+        box = sub.locator(".wildcard input")
+        expect(box).to_have_value("")
+        expect(sub.locator("fieldset")).to_have_attribute("data-control", "wildcard")
+
+        def type_sub(text: str) -> None:
+            box.fill(text)
+            box.press("Enter")
+
+        body, data = changed(page, top, lambda: type_sub("ta"))
+        assert body["filters"]["f_sub_category"] == {
+            "pattern": {"match": "contains", "text": "ta", "exclude": False}
+        }
+        check_numbers(ir, top, body, data, approx=True)
+        keys = data["table"]["keys"]
+        names = {row[keys.index("f_sub_category")] for row in data["table"]["raw"]}
+        assert names and all("ta" in name.lower() for name in names)
         assert errors == []
         browser.close()
 
@@ -1020,7 +1099,8 @@ COVERED_JS = """() => [...document.querySelectorAll('.sort-button')].filter((b) 
   });
   if (layers.length === 0) return false;
   layers.sort((a, c) => Number(c.style.zIndex || 0) - Number(a.style.zIndex || 0));
-  return b.parentElement !== layers[0];
+  // 圖示放在緊跟著那一層、不裁切的 .frozen-controls 裡
+  return b.parentElement !== layers[0] && b.parentElement.previousElementSibling !== layers[0];
 }).map((b) => b.getAttribute('aria-label'))"""
 
 
@@ -1058,7 +1138,12 @@ def test_sort_icons_on_axes_and_field_labels(server: str) -> None:
         page.goto(f"{server}/w/superstore_features/s/{sheet}")
         page.wait_for_function("document.querySelector('.chart')?.dataset.drawn === 'true'")
         page.wait_for_timeout(300)
-        assert page.evaluate(SORTED_JS) == [["measure", "Sales", None]]
+        # 量值的座標軸，加上兩層列標題上方各自的欄位標籤
+        assert sorted(page.evaluate(SORTED_JS)) == [
+            ["alphabetic", "Category", None],
+            ["alphabetic", "Sub-Category", None],
+            ["measure", "Sales", None],
+        ]
         button = page.locator(".sort-button[data-sort='measure']")
         # 滑鼠不在圖上時不顯示
         page.mouse.move(5, 5)
@@ -1079,7 +1164,7 @@ def test_sort_icons_on_axes_and_field_labels(server: str) -> None:
         found = groups(data)
         assert list(found) == ["Furniture", "Office Supplies", "Technology"]
         assert all(v == sorted(v, reverse=True) and len(v) > 1 for v in found.values())
-        assert page.evaluate(SORTED_JS) == [["measure", "Sales", "desc"]]
+        assert ["measure", "Sales", "desc"] in page.evaluate(SORTED_JS)
         # 正在排序的圖示一直顯示
         page.mouse.move(5, 5)
         expect(button).to_have_css("opacity", "1")
@@ -1092,12 +1177,24 @@ def test_sort_icons_on_axes_and_field_labels(server: str) -> None:
         assert all(v == sorted(v) for v in groups(data).values())
         body, data = click(page, "measure")
         assert body["sorts"] == [{"field": "f_sub_category", "by": "sum(f_sales)", "order": None}]
-        assert page.evaluate(SORTED_JS) == [["measure", "Sales", None]]
+        assert ["measure", "Sales", None] in page.evaluate(SORTED_JS)
         # 工具列的「復原」回到上一步的排序
         start = len(renders.items)
         page.get_by_role("button", name="復原").click()
         renders.wait_for(page, {sheet}, start)
         assert renders.items[-1][1]["sorts"][0]["order"] == "asc"
+        # 多層列標題上方的欄位標籤：外層的 Category 依字母順序（Z 到 A）
+        start = len(renders.items)
+        page.locator(".chart").hover()
+        page.locator(".sort-button[data-sort-text='Category']").click()
+        renders.wait_for(page, {sheet}, start)
+        page.wait_for_function("document.querySelector('.chart').dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+        body, data = next((b, d) for w, b, d in reversed(renders.items[start:]) if w == sheet)
+        assert {"field": "f_category", "by": None, "order": "desc"} in body["sorts"]
+        assert list(groups(data)) == ["Technology", "Office Supplies", "Furniture"]
+        assert ["alphabetic", "Category", "desc"] in page.evaluate(SORTED_JS)
+        assert page.evaluate(COVERED_JS) == []
 
         # 欄位標籤：依字母順序（單一維度的長條圖，座標軸的標題就是欄位標籤）
         sheet = "ws_sales_by_segment"
@@ -1151,6 +1248,154 @@ def test_sort_icons_on_axes_and_field_labels(server: str) -> None:
         browser.close()
 
 
+def test_sort_icons_on_headers_and_field_label_menu(server: str) -> None:
+    """B27：維度成員的標題（欄標題「Furniture」）滑上去才出現排序圖示，點了以這個成員的資料排序列上的維度；
+    欄位標籤旁的選單選一個量值，圖示換成長條、再點才排序（不分外層）；作者關掉排序控制項的工作表沒有圖示。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    ir = load_ir(FEATURES / "golden.ir.json")
+    sheet = "ws_region_category_matrix"
+    renders = Renders()
+
+    def latest(start: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        return next((b, d) for w, b, d in reversed(renders.items[start:]) if w == sheet)
+
+    def drawn(page: Any) -> None:
+        page.wait_for_function("document.querySelector('.chart')?.dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+
+    def by_region(data: dict[str, Any], category: str | None) -> dict[str, float]:
+        """各地區的 Sales（category：只算這個類別），依畫面上列的順序。"""
+        keys = data["table"]["keys"]
+        region, cat, sales = (keys.index(k) for k in ("f_region", "f_category", "sum(f_sales)"))
+        found: dict[str, float] = {}
+        for row in data["table"]["raw"]:
+            found.setdefault(row[region], 0.0)
+            if category is None or row[cat] == category:
+                found[row[region]] += float(row[sales] or 0)
+        return found
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1300, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("response", renders)
+        page.goto(f"{server}/w/superstore_features/s/{sheet}")
+        drawn(page)
+        # 一開始只有兩個欄位標籤的圖示；標題的圖示滑到標題上才出現
+        assert sorted(page.evaluate(SORTED_JS)) == [
+            ["alphabetic", "Category", None],
+            ["alphabetic", "Region", None],
+        ]
+        header = page.locator(".sort-button[data-sort='header']")
+        text = page.locator(".chart > .frozen-host > svg text, .chart > svg text").filter(
+            has_text="Furniture"
+        )
+        box = text.first.bounding_box()
+        assert box is not None
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        expect(header).to_have_count(1)
+        expect(header).to_have_attribute(
+            "aria-label", "依「Furniture」的 SUM(Sales) 排序 Region（目前沒有這樣排序）"
+        )
+        at = header.bounding_box()
+        assert at is not None
+        assert 0 <= at["x"] - (box["x"] + box["width"]) < 12, "圖示在標題的右邊"
+        # 移到別的地方就收起來；移回來、再移到圖示上點它
+        page.mouse.move(box["x"] + 200, box["y"] + 60)
+        expect(header).to_have_count(0)
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        expect(header).to_have_count(1)
+        start = len(renders.items)
+        header.click()
+        renders.wait_for(page, {sheet}, start)
+        drawn(page)
+        body, data = latest(start)
+        assert body["sorts"] == [
+            {
+                "field": "f_region",
+                "by": "sum(f_sales)",
+                "order": "desc",
+                "within": [{"key": "f_category", "value": "Furniture"}],
+            }
+        ]
+        furniture = by_region(data, "Furniture")
+        with_data = [v for v in furniture.values() if v > 0]
+        assert with_data == sorted(with_data, reverse=True) and len(with_data) == 3
+        # 這個類別沒有資料的地區排在最後（這張工作表排除了 West 的 Furniture）
+        assert list(furniture.values())[-1] == 0 and list(furniture)[-1] == "West"
+        sorts = QueryState.model_validate(body).sorts
+        check_numbers(with_sorts(ir, sheet, sorts), sheet, body, data)
+        # 正在以它排序的標題，圖示一直顯示
+        page.mouse.move(5, 5)
+        expect(header).to_have_count(1)
+        expect(header).to_have_attribute("data-order", "desc")
+        start = len(renders.items)
+        header.click()
+        renders.wait_for(page, {sheet}, start)
+        drawn(page)
+        body, data = latest(start)
+        assert body["sorts"][0]["order"] == "asc"
+        with_data = [v for v in by_region(data, "Furniture").values() if v > 0]
+        assert with_data == sorted(with_data)
+
+        # 欄位標籤的選單：預設是字母順序；選了量值只換圖示（不查詢），點圖示才排序
+        queries = len(renders.items)
+        page.locator(".chart").hover()
+        opener = page.locator(".sort-menu-button[data-sort-text='Region']")
+        opener.click()
+        menu = page.get_by_role("menu", name="Region 依什麼排序")
+        expect(menu.get_by_role("menuitemradio", name="字母順序")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        menu.get_by_role("menuitemradio", name="SUM(Sales)").click()
+        expect(menu).to_have_count(0)
+        page.wait_for_timeout(300)
+        assert len(renders.items) == queries, "在選單選欄位不重新查詢"
+        assert ["field", "Region", None] in page.evaluate(SORTED_JS)
+        opener = page.locator(".sort-menu-button[data-sort-text='Region']")
+        opener.click()
+        expect(menu.get_by_role("menuitemradio", name="SUM(Sales)")).to_have_attribute(
+            "aria-checked", "true"
+        )
+        page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
+        start = len(renders.items)
+        page.locator(".sort-button[data-sort='field']").click()
+        renders.wait_for(page, {sheet}, start)
+        drawn(page)
+        body, data = latest(start)
+        assert body["sorts"] == [
+            {"field": "f_region", "by": "sum(f_sales)", "order": "desc", "nested": False}
+        ]
+        totals = list(by_region(data, None).values())
+        assert totals == sorted(totals, reverse=True) and len(totals) == 4
+        sorts = QueryState.model_validate(body).sorts
+        check_numbers(with_sorts(ir, sheet, sorts), sheet, body, data)
+        assert ["field", "Region", "desc"] in page.evaluate(SORTED_JS)
+        # 換了排序的依據：標題的圖示不再固定顯示
+        page.mouse.move(5, 5)
+        expect(header).to_have_count(0)
+        assert errors == []
+
+        # 作者在工作表選單取消「顯示排序控制項」（回應的 sorting.enabled 是 false）：沒有任何排序圖示
+        def without_controls(route: Any) -> None:
+            response = route.fetch()
+            data = response.json()
+            data["sorting"]["enabled"] = False
+            route.fulfill(response=response, json=data)
+
+        page.route("**/render", without_controls)
+        page.goto(f"{server}/w/superstore_features/s/ws_sub_category_sales")
+        drawn(page)
+        page.locator(".chart").hover()
+        assert page.evaluate(SORTED_JS) == []
+        expect(page.locator(".sort-menu-button")).to_have_count(0)
+        assert errors == []
+        browser.close()
+
+
 def test_legend_highlights_marks(server: str) -> None:
     """B26：點圖例的項目，這個值的標記醒目、其餘淡化（不重新查詢）；再點一次取消。工作表上的圖例與 dashboard
     上的圖例區塊都可以。"""
@@ -1186,6 +1431,36 @@ def test_legend_highlights_marks(server: str) -> None:
         assert lit(page, sheet) is None
         assert len(renders.items) == queries, "醒目提示不重新查詢"
 
+        # 圖例上的醒目提示按鈕：預設單向——選取標記只醒目那個標記；圖例上其他的項目不淡化
+        mode = page.locator(".legend-mode-button")
+        expect(mode).to_have_attribute("aria-pressed", "false")
+        bar = page.locator(
+            f"[data-worksheet='{sheet}'] svg path[aria-roledescription='bar']"
+            "[aria-label*='Category: Technology']:not(.frozen *)"
+        )
+        furniture = label.filter(has_text="Furniture")
+        bar.first.click()
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks is not None and len(bars(marks)) == 1
+        expect(furniture.first).not_to_have_css("opacity", "0.35")
+        # 改成雙向：同一個圖例項目的標記都醒目，圖例上其他的項目淡化
+        mode.click()
+        expect(mode).to_have_attribute("aria-pressed", "true")
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks is not None and len(bars(marks)) == bar.count() > 1
+        assert all("Category: Technology" in m for m in marks)
+        expect(furniture.first).to_have_css("opacity", "0.35")
+        # 改回單向：只剩選取的標記
+        mode.click()
+        expect(mode).to_have_attribute("aria-pressed", "false")
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks is not None and len(bars(marks)) == 1
+        assert len(renders.items) == queries, "切換圖例的模式不重新查詢"
+        page.keyboard.press("Escape")
+
         # dashboard 上的圖例區塊
         page.goto(f"{server}/w/superstore_demo/d/db_ee909b0c")
         page.wait_for_function(
@@ -1218,6 +1493,60 @@ def test_legend_highlights_marks(server: str) -> None:
         expect(item).to_have_attribute("aria-pressed", "false")
         page.wait_for_timeout(500)
         assert lit(page, sheet) is None
+        # 圖例區塊上的醒目提示按鈕：改成雙向之後，在檢視上選取標記，圖例上對應的項目也醒目
+        mode = page.locator(".legend .legend-mode-button")
+        expect(mode).to_have_attribute("aria-pressed", "false")
+        mode.click()
+        expect(mode).to_have_attribute("aria-pressed", "true")
+        page.locator(
+            f"[data-worksheet='{sheet}'] svg path[aria-roledescription='bar']"
+            "[aria-label*='Category: Technology']:not(.frozen *)"
+        ).first.click()
+        expect(item).to_have_attribute("aria-pressed", "true")
+        expect(other).to_have_attribute("aria-pressed", "false")
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks and len(marks) > 1 and all("Category: Technology" in m for m in marks)
+        assert errors == []
+
+        # 作者開了雙向的圖例（.twb 裡有自動產生的醒目提示動作）：一開始就是雙向；檢視者可以改回單向
+        generated = Action(
+            id="act_generated",
+            name="[Action1]",
+            caption="Highlight 1 (generated)",
+            kind="highlight",
+            highlight=HighlightAction(fields=["Category"]),
+            activation="select",
+            sources=[sheet],
+            targets=[sheet],
+            source_ref="/workbook/actions/action[1]",
+        ).model_dump(mode="json")
+
+        def with_action(route: Any) -> None:
+            response = route.fetch()
+            data = response.json()
+            data["actions"] = [*data.get("actions", []), generated]
+            route.fulfill(response=response, json=data)
+
+        page.route("**/api/workbooks/superstore_demo/ir", with_action)
+        page.goto(f"{server}/w/superstore_demo/s/{sheet}")
+        page.wait_for_function("document.querySelector('.chart')?.dataset.drawn === 'true'")
+        page.wait_for_timeout(300)
+        mode = page.locator(".legend-mode-button")
+        expect(mode).to_have_attribute("aria-pressed", "true")
+        bar = page.locator(
+            f"[data-worksheet='{sheet}'] svg path[aria-roledescription='bar']"
+            "[aria-label*='Category: Technology']:not(.frozen *)"
+        )
+        bar.first.click()
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks is not None and len(bars(marks)) == bar.count() > 1
+        mode.click()
+        expect(mode).to_have_attribute("aria-pressed", "false")
+        page.wait_for_timeout(500)
+        marks = lit(page, sheet)
+        assert marks is not None and len(bars(marks)) == 1
         assert errors == []
         browser.close()
 

@@ -2425,6 +2425,20 @@ class WorksheetQuery:
             # 排序值依來源資料計算，不含 Table Calculation：可下推（INCLUDE／EXCLUDE LOD 相對於這個維度，
             # 在第 6 段另外計算，同樣可下推）
             with self._dimension_lods(node, group, rows_cte, 6) as source:
+                if sort.scope:
+                    # 從標題排序：排序值只取限定的維度成員的資料（例如只看「東部」那一欄）
+                    only = " AND ".join(
+                        _members(
+                            self.dim_sql(s.use), "include", [s.value], self.dim_datatype(s.use)
+                        )
+                        for s in sort.scope
+                    )
+                    source = self.cte(
+                        6,
+                        self.name("sort_scope"),
+                        f"SELECT * FROM {source} WHERE {only}",
+                        pushdown=True,
+                    )
                 agg_name, agg_cols, keys = self.aggregate(
                     "sort_agg",
                     nodes,

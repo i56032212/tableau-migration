@@ -83,6 +83,7 @@ const FILTER_CONTROLS: Record<string, [string, string][]> = {
     ["multi_dropdown", "多選下拉式清單"],
     ["single_list", "單選清單"],
     ["single_dropdown", "單選下拉式清單"],
+    ["wildcard", "萬用字元比對"],
   ],
   range: [
     ["range_slider", "範圍滑桿"],

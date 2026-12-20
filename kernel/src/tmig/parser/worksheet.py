@@ -260,6 +260,8 @@ KNOWN = frozenset(
         "bucket",
         "shelf-sorts",
         "shelf-sort-v2",
+        # 工作表選單取消「顯示排序控制項」：<view><hide-sort-controls />
+        "hide-sort-controls",
         # 較舊版本的依量值排序：<view><rows><shelf-sort><dimensions-to-sort><dimension>
         "shelf-sort",
         "dimensions-to-sort",
@@ -613,6 +615,7 @@ class SheetParser:
             measure_aliases=measure_aliases,
             filters=filters,
             sorts=sorts,
+            sort_controls=child(view, "hide-sort-controls") is None,
             table_calcs=table_calcs,
             reference_lines=reference_lines,
             tooltips=self._tooltips(child(table, "tooltip-style")),

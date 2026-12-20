@@ -3,8 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import embed, { type Result } from "vega-embed";
 import { api, fileUrl } from "./api";
-import { headerAtPoint, type HeaderMove, type HeaderTarget, MEASURE_NAMES_KEY, startHeaderDrag } from "./headerDrag";
-import { placeSortButtons, sortTargets } from "./sortButtons";
+import { headerAtPoint, type HeaderMove, type HeaderTarget, headersOf, legendMember, MEASURE_NAMES_KEY, startHeaderDrag } from "./headerDrag";
+import { clearSortButtons, placer, placeSortButtons, sortTargets } from "./sortButtons";
 import { fitOf, VIEW_SIGNAL, type Viewport, visibleBox, zoomableMap, zoomAt, type ZoomState } from "./mapZoom";
 import { animateMarks, type MarkAnimation, type MarkKey, type MarkSnapshot, motionAllowed, type RunningAnimation, snapshotMarks } from "./markAnimation";
 import { prepareShapeImages, shapeImage, type ShapeLegend } from "./shapeImages";
@@ -85,6 +85,18 @@ interface Props {
    * 圖例時欄位鍵是 measure_names、值是量值在 Measure Values 卡上的位置。沒有傳入時點圖例沒有反應
    */
   onLegend?: (key: string | null, value: Scalar, additive: boolean) => void;
+  /**
+   * 檢視器：圖例醒目提示的模式——欄位鍵 → 是否雙向（選取標記時，同一個圖例項目的標記也醒目）；沒有列出的是單向
+   * （只有點圖例的項目才醒目）
+   */
+  legendModes?: Record<string, boolean>;
+  /** 檢視器：點了圖例上的醒目提示按鈕（切換單向、雙向）；沒有傳入時圖例上沒有這個按鈕 */
+  onLegendMode?: (key: string, twoWay: boolean) => void;
+  /**
+   * 雙向的圖例：選取的標記所屬的圖例項目改變時回報（欄位鍵 → 值；dashboard 上另外放的圖例區塊跟著醒目）。
+   * 沒有選取或沒有雙向的圖例時是空的
+   */
+  onLegendSelection?: (values: Record<string, Scalar[]>) => void;
   /**
    * 畫圖的附註（左下角的標示）：warnings（預設，檢視器）只在有「沒有畫出來、算不出來或畫得不同」的附註時標示、
    * 只列出它們；all（編輯器）連單純的說明也列出；none 不標示（工具提示中的工作表）
@@ -214,25 +226,125 @@ function ShapeSwatch({ workbook, image, color }: { workbook: string; image: stri
   return <img className="shape-swatch" src={tinted ?? fileUrl(workbook, image)} alt="" data-tinted={tinted ? "true" : undefined} />;
 }
 
+/** 只比對一個欄位的醒目提示（點圖例選的）：欄位鍵 → 值。 */
+function singleValues(marks: Mark[] | null | undefined): Record<string, Scalar[]> {
+  const out: Record<string, Scalar[]> = {};
+  for (const mark of marks ?? []) {
+    const keys = Object.keys(mark);
+    if (keys.length === 1) out[keys[0]] = [...(out[keys[0]] ?? []), mark[keys[0]]];
+  }
+  return out;
+}
+
+const MODE_TEXT = {
+  one: "醒目提示：單向（點圖例的項目，醒目這一項的標記）。點一下改成雙向",
+  two: "醒目提示：雙向（選取標記時，同一個圖例項目的標記也醒目）。點一下改成單向",
+};
+
+/** 圖例上的醒目提示按鈕（疊在圖上的那一種）：pressed 是雙向。圖示是一支螢光筆，雙向時底下多一條線。 */
+function legendModeButton(twoWay: boolean, onToggle: () => void): HTMLButtonElement {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.className = "legend-mode-button";
+  node.setAttribute("aria-pressed", String(twoWay));
+  node.setAttribute("aria-label", twoWay ? "圖例醒目提示：雙向" : "圖例醒目提示：單向");
+  node.title = twoWay ? MODE_TEXT.two : MODE_TEXT.one;
+  node.appendChild(document.createElement("i"));
+  node.addEventListener("mousedown", (event) => event.stopPropagation());
+  node.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onToggle();
+  });
+  return node;
+}
+
+/** 圖例上的醒目提示按鈕（HTML 的圖例：dashboard 的圖例區塊、有圖片的形狀圖例）。 */
+export function LegendModeButton({ twoWay, onToggle }: { twoWay: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      className="legend-mode-button"
+      aria-pressed={twoWay}
+      aria-label={twoWay ? "圖例醒目提示：雙向" : "圖例醒目提示：單向"}
+      title={twoWay ? MODE_TEXT.two : MODE_TEXT.one}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+    >
+      <i />
+    </button>
+  );
+}
+
+/** HTML 的圖例上的互動（檢視器）：點項目醒目提示、圖例上的醒目提示按鈕。 */
+export interface LegendPicking {
+  /** 這張圖的規格（由項目的文字找出是哪個欄位的哪個值） */
+  spec: Record<string, any>;
+  /** 正在醒目的值：欄位鍵 → 值 */
+  active?: Record<string, Scalar[]>;
+  onPick: (key: string, value: Scalar, additive: boolean) => void;
+  /** 圖例醒目提示的模式：欄位鍵 → 是否雙向 */
+  modes?: Record<string, boolean>;
+  onMode?: (key: string, twoWay: boolean) => void;
+}
+
 /**
  * 形狀的圖例：各成員的形狀（內建形狀的路徑或自訂的圖片）。有圖片形狀時圖表裡的圖例由這裡畫
- * （Vega 的圖例不能放圖片）；dashboard 的形狀圖例區塊也用它。
+ * （Vega 的圖例不能放圖片）；dashboard 的形狀圖例區塊也用它。picking：檢視器上點項目可以醒目提示。
  */
-export function ShapeLegendView({ workbook, legend }: { workbook: string; legend: ShapeLegend }) {
+export function ShapeLegendView({ workbook, legend, picking }: { workbook: string; legend: ShapeLegend; picking?: LegendPicking }) {
+  const members = legend.entries.map((entry) =>
+    picking && legend.field ? legendMember(picking.spec, legend.field, entry.label === null || entry.label === undefined ? "null" : String(entry.label)) : null,
+  );
+  const lit = (member: { key: string; value: Scalar } | null) =>
+    member !== null && (picking?.active?.[member.key] ?? []).some((x) => JSON.stringify(x) === JSON.stringify(member.value));
+  const key = members.find((m) => m !== null)?.key;
+  const highlighting = key !== undefined && (picking?.active?.[key]?.length ?? 0) > 0;
   return (
-    <div className="legend shape-legend" aria-label="形狀的圖例">
-      <div className="legend-title">{legend.title}</div>
-      {legend.entries.map((entry) => {
+    <div className="legend shape-legend" aria-label="形狀的圖例" data-highlighting={highlighting ? "true" : undefined}>
+      <div className="legend-title">
+        {legend.title}
+        {picking?.onMode && key !== undefined && (
+          <LegendModeButton twoWay={picking.modes?.[key] === true} onToggle={() => picking.onMode?.(key, picking.modes?.[key] !== true)} />
+        )}
+      </div>
+      {legend.entries.map((entry, i) => {
         const label = entry.label === null || entry.label === undefined ? "Null" : String(entry.label);
+        const member = members[i];
+        const pick = (additive: boolean) => member && picking?.onPick(member.key, member.value, additive);
+        const swatch = entry.image ? (
+          <ShapeSwatch workbook={workbook} image={entry.image} color={entry.color ?? null} />
+        ) : (
+          <svg className="shape-swatch" viewBox="-1.2 -1.2 2.4 2.4" aria-hidden="true">
+            <path d={entry.path ?? ""} style={entry.color ? { fill: entry.color } : undefined} />
+          </svg>
+        );
+        if (!member || !picking) {
+          return (
+            <div className="legend-item" key={label} data-shape={entry.image ? "image" : "path"}>
+              {swatch}
+              {label}
+            </div>
+          );
+        }
         return (
-          <div className="legend-item" key={label} data-shape={entry.image ? "image" : "path"}>
-            {entry.image ? (
-              <ShapeSwatch workbook={workbook} image={entry.image} color={entry.color ?? null} />
-            ) : (
-              <svg className="shape-swatch" viewBox="-1.2 -1.2 2.4 2.4" aria-hidden="true">
-                <path d={entry.path ?? ""} style={entry.color ? { fill: entry.color } : undefined} />
-              </svg>
-            )}
+          <div
+            className="legend-item"
+            key={label}
+            data-shape={entry.image ? "image" : "path"}
+            role="button"
+            tabIndex={0}
+            aria-pressed={lit(member)}
+            title="點一下醒目提示這個項目的標記，再點一下取消"
+            onClick={(e) => pick(e.ctrlKey || e.metaKey || e.shiftKey)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              pick(e.ctrlKey || e.metaKey || e.shiftKey);
+            }}
+          >
+            {swatch}
             {label}
           </div>
         );
@@ -913,7 +1025,7 @@ export function freezeHeaders(
   const svg = element.querySelector(":scope > svg, :scope > .frozen-host > svg") as SVGSVGElement | null;
   if (!svg) return;
   let host = svg.parentElement as HTMLElement;
-  host.querySelectorAll(":scope > .frozen").forEach((e) => e.remove());
+  host.querySelectorAll(":scope > .frozen, :scope > .frozen-controls").forEach((e) => e.remove());
   if (!scroll.x && !scroll.y) return;
   if (!host.classList.contains("frozen-host")) {
     const wrapper = document.createElement("div");
@@ -1033,6 +1145,9 @@ export function WorksheetView({
   animation,
   onSort,
   onLegend,
+  legendModes,
+  onLegendMode,
+  onLegendSelection,
   showNotes = "warnings",
 }: Props) {
   const chartRef = useRef<HTMLDivElement>(null);
@@ -1055,6 +1170,14 @@ export function WorksheetView({
   const onLegendRef = useRef(onLegend);
   onLegendRef.current = onLegend;
   const legendClicks = onLegend !== undefined;
+  const onLegendModeRef = useRef(onLegendMode);
+  onLegendModeRef.current = onLegendMode;
+  const legendButtons = onLegendMode !== undefined;
+  const onLegendSelectionRef = useRef(onLegendSelection);
+  onLegendSelectionRef.current = onLegendSelection;
+  /** 上一次回報的（內容相同時不再回報） */
+  const reportedSelection = useRef("{}");
+  const modesKey = JSON.stringify(legendModes ?? {});
   // 動畫：重畫之前記下的標記（查詢結果改變之後的新圖從這裡移過去）
   const animationRef = useRef(animation ?? null);
   animationRef.current = animation ?? null;
@@ -1242,16 +1365,39 @@ export function WorksheetView({
     const lit = ((JSON.parse(highlightKey) as Mark[] | null) ?? [])
       .map((h) => Object.fromEntries(Object.entries(h).filter(([k]) => present.has(k))) as Mark)
       .filter((h) => Object.keys(h).length > 0);
+    const modes = JSON.parse(modesKey) as Record<string, boolean>;
+    const twoWay = Object.keys(modes).filter((k) => modes[k] && present.has(k));
+    /** 圖例上醒目的項目：欄位鍵 → 值（沒有列出的欄位，圖例不淡化） */
+    const legendLit = new Map<string, Scalar[]>();
+    /** 雙向的圖例：選取的標記所屬的項目 */
+    const selection: Record<string, Scalar[]> = {};
     if (marks.length || lit.length) {
       // 以原始值比對（Vega 會把日期欄解析成 Date，所以用回應中未經處理的資料）
-      const rows = records
-        .map((record, i) => [litOf(record), i] as const)
-        .filter(
-          ([mark]) =>
-            // 選取的標記中這張工作表有的欄位都要相同；資料列沒有那個欄位（別的標記圖層的標記）時不算
-            marks.some((m) => Object.keys(m).every((k) => !present.has(k) || (k in mark && mark[k] === m[k]))) ||
-            lit.some((h) => Object.keys(h).every((k) => mark[k] === h[k])),
-        )
+      const all = records.map((record) => litOf(record));
+      // 選取的標記中這張工作表有的欄位都要相同；資料列沒有那個欄位（別的標記圖層的標記）時不算
+      const chosen = (mark: Mark) => marks.some((m) => Object.keys(m).every((k) => !present.has(k) || (k in mark && mark[k] === m[k])));
+      // 雙向的圖例醒目提示：選取的標記所屬的圖例項目，同一項的標記也醒目
+      const same: Mark[] = [];
+      if (twoWay.length > 0 && marks.length > 0) {
+        for (const mark of all) {
+          if (!chosen(mark)) continue;
+          for (const key of twoWay) {
+            if (key in mark && !same.some((s) => key in s && s[key] === mark[key])) same.push({ [key]: mark[key] });
+          }
+        }
+      }
+      for (const one of same) {
+        const [key] = Object.keys(one);
+        selection[key] = [...(selection[key] ?? []), one[key]];
+      }
+      const wanted = [...lit, ...same];
+      for (const one of wanted) {
+        const keys = Object.keys(one);
+        if (keys.length === 1) legendLit.set(keys[0], [...(legendLit.get(keys[0]) ?? []), one[keys[0]]]);
+      }
+      const rows = all
+        .map((mark, i) => [mark, i] as const)
+        .filter(([mark]) => chosen(mark) || wanted.some((h) => Object.keys(h).every((k) => mark[k] === h[k])))
         .map(([, i]) => i);
       highlight(spec, rows);
     }
@@ -1394,11 +1540,42 @@ export function WorksheetView({
     } else delete element.dataset.legend;
     /** 排序圖示（檢視器）：畫好、固定好標題之後放在座標軸的標題與 Measure Names 的標題旁邊 */
     let sortTimer: number | undefined;
+    if (onLegendSelectionRef.current && JSON.stringify(selection) !== reportedSelection.current) {
+      reportedSelection.current = JSON.stringify(selection);
+      onLegendSelectionRef.current(selection);
+    }
     const placeSorts = () => {
       const svg = element.querySelector<SVGSVGElement>(":scope > svg, :scope > .frozen-host > svg");
       if (!svg || !response.sorting || !onSortRef.current) return;
-      const targets = sortTargets(svg, spec, records, dimensions, measures, response.sorting);
-      placeSortButtons(element, svg, targets, (sort) => onSortRef.current?.(sort));
+      const targets = sortTargets(element, svg, spec, records, dimensions, measures, response.sorting);
+      placeSortButtons(element, svg, targets, (sort) => onSortRef.current?.(sort), placeSorts);
+    };
+    /**
+     * 圖例（檢視器）：醒目提示中沒有醒目的項目淡化；圖例的標題旁邊放醒目提示的按鈕（單向：只有點圖例才醒目；
+     * 雙向：選取標記時同一項的標記也醒目——Tableau 圖例上方的醒目提示按鈕）
+     */
+    const markLegends = () => {
+      const svg = element.querySelector<SVGSVGElement>(":scope > svg, :scope > .frozen-host > svg");
+      element.querySelectorAll(".legend-mode-button").forEach((node) => node.remove());
+      if (!svg) return;
+      const items = headersOf(svg, spec, records, dimensions).filter((h) => h.where === "legend");
+      const first = new Map<string, Element>();
+      const at = placer(element, svg);
+      for (const item of items) {
+        const values = legendLit.get(item.key);
+        const dim = values !== undefined && !values.some((v) => v === item.value);
+        // 捲動時固定的區域是原圖的複本：蓋住圖例的那一份也要淡化
+        for (const one of [item.element, ...at.twins(item.element)]) (one as SVGElement).style.opacity = dim ? "0.35" : "";
+        if (!first.has(item.key)) first.set(item.key, item.element);
+      }
+      if (!onLegendModeRef.current) return;
+      for (const [key, item] of first) {
+        const title = item.closest("g.role-legend")?.querySelector("g.role-legend-title text");
+        const anchor = title?.textContent?.trim() ? title : item;
+        const node = legendModeButton(modes[key] === true, () => onLegendModeRef.current?.(key, modes[key] !== true));
+        node.dataset.key = key;
+        at.place(anchor, node);
+      }
     };
     // 自訂的圖片形狀：先載入圖片（並套用顏色）填進資料列，再畫圖
     prepareShapeImages(spec, workbook)
@@ -1504,12 +1681,16 @@ export function WorksheetView({
         }
         // 捲動時與 Tableau 相同，欄標題、座標軸與列標題固定在區塊邊緣
         freezeHeaders(element, result, scroll, (original.usermeta?.background as string | undefined) ?? undefined);
-        if (sortButtons && response.sorting) {
-          placeSorts();
+        const overlays = () => {
+          if (sortButtons && response.sorting) placeSorts();
+          if (legendClicks) markLegends();
+        };
+        if ((sortButtons && response.sorting) || legendClicks) {
+          overlays();
           // 圖照新的寬度重排之後文字的位置變了：重新放
           result.view.addResizeListener(() => {
             window.clearTimeout(sortTimer);
-            sortTimer = window.setTimeout(() => !disposed && placeSorts(), 200);
+            sortTimer = window.setTimeout(() => !disposed && overlays(), 200);
           });
         }
         // 列印分頁（printPages.ts）：資料區（座標軸、欄列標題與圖例以外）在 SVG 中的位置與大小
@@ -1619,7 +1800,8 @@ export function WorksheetView({
       element.removeEventListener("contextmenu", headerMenu);
       element.removeEventListener("click", legendClick, true);
       element.removeEventListener("mousedown", legendPress, true);
-      element.querySelectorAll(".sort-button").forEach((node) => node.remove());
+      clearSortButtons(element);
+      element.querySelectorAll(".legend-mode-button").forEach((node) => node.remove());
       window.clearTimeout(sortTimer);
       window.clearTimeout(leaveTimer);
       window.clearTimeout(viewTimer);
@@ -1631,7 +1813,7 @@ export function WorksheetView({
       viewRef.current = null;
       setTip(null);
     };
-  }, [response, workbook, hideLegend, showTable, interactive, selectedKey, highlightKey, fit, vizTooltips, canKeep, movable, sortable, headerMenus, sortButtons, legendClicks, relayout]);
+  }, [response, workbook, hideLegend, showTable, interactive, selectedKey, highlightKey, fit, vizTooltips, canKeep, movable, sortable, headerMenus, sortButtons, legendClicks, legendButtons, modesKey, relayout]);
 
   // 地圖的選取工具（矩形、半徑、套索）：選了工具之後在圖上拖曳，範圍內的標記都選取
   const [tool, setTool] = useState<SelectTool | null>(null);
@@ -1955,7 +2137,17 @@ export function WorksheetView({
         {!error && !response?.unsupported && !showTable && (
           <div className="chart" ref={chartRef} data-selectable={canSelect ? "true" : undefined} onMouseDown={canSelect ? startBox : undefined} />
         )}
-        {!error && !response?.unsupported && !showTable && !hideLegend && shapeLegend && <ShapeLegendView workbook={workbook} legend={shapeLegend} />}
+        {!error && !response?.unsupported && !showTable && !hideLegend && shapeLegend && (
+          <ShapeLegendView
+            workbook={workbook}
+            legend={shapeLegend}
+            picking={
+              onLegend && response
+                ? { spec: response.spec as Record<string, any>, active: singleValues(highlighted), onPick: onLegend, modes: legendModes, onMode: onLegendMode }
+                : undefined
+            }
+          />
+        )}
         {zoomable && !showTable && !error && (
           <div className="map-tools" role="toolbar" aria-label="地圖工具列">
             <button type="button" title="放大（滾輪、連按兩下）" aria-label="放大" onClick={() => zoomBy(2)}>

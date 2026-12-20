@@ -150,8 +150,13 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   篩選是成員清單（條件照樣套用）、篩選卡的選單（顯示的值、包含／排除；IR 新欄位 `ControlOptions.menu_exclude`）、
   座標軸與 Measure Names 量值標題的排序圖示（`tmig.planner.viewsort`、`QueryState.sorts`，render 回應的 `sorting`）、
   點色彩圖例醒目提示。檢視狀態只帶結構化的值，不帶公式。依 Tableau 目前版本的說明文件做（來源在 README「已知限制與
-  待驗證」的「檢視者改篩選與排序」），沒做的（維度成員標題的排序、欄位標籤選欄位排序、圖例雙向醒目、`mode='pattern'`
-  卡片等）也列在那裡與 backlog。
+  待驗證」的「檢視者改篩選與排序」）。
+  第五批的補齊（2026-12-20）：維度成員標題的排序圖示（IR 新欄位 `Sort.scope`，SQL 多一層 `sort_scope`）、欄位標籤的
+  排序選單與多層列標題的欄位標籤、作者關掉排序控制項（`<hide-sort-controls />` → `Worksheet.sort_controls`）、圖例上的
+  醒目提示按鈕與雙向（預設照 .twb 裡有沒有自動產生的醒目提示動作——文件說雙向是預設，與公開的檔案不一致，照檔案
+  推定）、形狀的圖例可以點、相對日期實際的日期範圍（render 回應的 `relative_dates`）、卡片類型是萬用字元比對的篩選
+  （控制項類型 `wildcard`）、篩選卡選單的「顯示的值」記進檢視狀態。推定的與還差的（作者在 Tableau 存下的「從標題
+  排序」沒有 .twb 樣本、解析不出來等）在 README 同一段與 backlog。
   完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、
   ae48ba0 3049 項、c767f55（第二、三批）3056 項、1de8b94（第四批與兩個小修正）3059 項、69f27ec（第五批）3082 項通過；
   7266c18、a7e28d1、25d74d4 沒有單獨跑，由後面的 commit 一起測。**這幾批都還沒在有引擎的 Linux 環境跑過，也沒有與 Tableau Server 並排比對**。

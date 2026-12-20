@@ -38,7 +38,7 @@ export interface HeaderTarget {
   where: HeaderMove["where"];
 }
 
-interface Header {
+export interface Header {
   element: Element;
   key: string;
   value: Scalar;
@@ -47,6 +47,8 @@ interface Header {
   axis: "x" | "y";
   /** 外層的成員（多層標題中只在同一組裡移動） */
   group: string;
+  /** 這個標題所在的成員：外層各維度的成員與它自己（從標題排序時，排序值只取這些成員的資料）；圖例是空的 */
+  path: { key: string; value: Scalar }[];
 }
 
 type Records = Record<string, unknown>[];
@@ -141,9 +143,20 @@ export function headersOf(svg: SVGSVGElement, spec: Spec, records: Records, view
     if (!levels.has(id)) levels.set(id, levelColumn(records, composite, level, dimensions));
     return levels.get(id) ?? null;
   };
+  const recordOf = (column: string, label: unknown, composite?: string) =>
+    records.find((r) => r && (composite ? r[composite] === label : shown(r, column) === String(label) || r[column] === label));
   const rawOf = (column: string, label: unknown, composite?: string) => {
-    const record = records.find((r) => r && (composite ? r[composite] === label : shown(r, column) === String(label) || r[column] === label));
+    const record = recordOf(column, label, composite);
     return record ? memberOf(record, column) : undefined;
+  };
+  /** 多層標題的第 0 到 level 層在這筆資料上的成員（認不出是哪個資料欄的那一層略過） */
+  const pathOf = (record: Record<string, unknown>, composite: string, level: number) => {
+    const path: Header["path"] = [];
+    for (let i = 0; i <= level; i++) {
+      const column = levelOf(composite, i);
+      if (column) path.push({ key: dimensions[column], value: memberOf(record, column) });
+    }
+    return path;
   };
 
   // 座標軸的標籤：單一維度（c0_label），或多層合併成一個標籤（只拖曳最內層）
@@ -158,14 +171,23 @@ export function headersOf(svg: SVGSVGElement, spec: Spec, records: Records, view
     if (channel.field === "rows_dim" || channel.field === "cols_dim") {
       const parts = String(value).split(SEPARATOR);
       const column = levelOf(channel.field, parts.length - 1);
-      const raw = column ? rawOf(column, value, channel.field) : undefined;
-      if (column && raw !== undefined)
-        out.push({ element, key: dimensions[column], value: raw, where, axis: scale, group: parts.slice(0, -1).join(SEPARATOR) });
+      const record = column ? recordOf(column, value, channel.field) : undefined;
+      if (column && record)
+        out.push({
+          element,
+          key: dimensions[column],
+          value: memberOf(record, column),
+          where,
+          axis: scale,
+          group: parts.slice(0, -1).join(SEPARATOR),
+          path: pathOf(record, channel.field, parts.length - 1),
+        });
       return;
     }
     const column = columnOf(channel.field, dimensions);
     const raw = column ? rawOf(column, value) : undefined;
-    if (column && raw !== undefined) out.push({ element, key: dimensions[column], value: raw, where, axis: scale, group: "" });
+    if (column && raw !== undefined)
+      out.push({ element, key: dimensions[column], value: raw, where, axis: scale, group: "", path: [{ key: dimensions[column], value: raw }] });
   });
 
   // 多層的列標題、欄標題：每一層一個圖層（__deco__header0、__deco__colheader1…），項目的資料就是那一列資料
@@ -187,6 +209,7 @@ export function headersOf(svg: SVGSVGElement, spec: Spec, records: Records, view
         where: composite === "rows_dim" ? "rows" : "columns",
         axis: composite === "rows_dim" ? "y" : "x",
         group: parts.slice(0, level).join(SEPARATOR),
+        path: pathOf(datum, composite, level),
       });
     });
   });
@@ -221,6 +244,7 @@ export function headersOf(svg: SVGSVGElement, spec: Spec, records: Records, view
       where: rows ? "rows" : "columns",
       axis: rows ? "y" : "x",
       group: `facet:${JSON.stringify(varying.slice(0, -1))}`,
+      path: varying.filter(([column]) => column in dimensions).map(([column, value]) => ({ key: dimensions[column], value })),
     });
   });
 
@@ -241,7 +265,21 @@ export function headersOf(svg: SVGSVGElement, spec: Spec, records: Records, view
     const column = columnOf(encoding[scale]?.field, dimensions);
     const raw = column ? rawOf(column, value) : undefined;
     if (column && raw !== undefined)
-      out.push({ element, key: dimensions[column], value: raw, where: "legend", axis: spreadX > spreadY ? "x" : "y", group: scale });
+      out.push({ element, key: dimensions[column], value: raw, where: "legend", axis: spreadX > spreadY ? "x" : "y", group: scale, path: [] });
+  });
+  return out;
+}
+
+/** 多層列標題上方的欄位標籤（tmig.render.vegalite 的 __deco__header0_title…）：每一層的文字與它的維度（欄位鍵）。 */
+export function fieldLabelsOf(svg: SVGSVGElement, records: Records, viewDimensions: Record<string, string>): { element: Element; key: string }[] {
+  const dimensions = draggableDimensions(records, viewDimensions);
+  const out: { element: Element; key: string }[] = [];
+  svg.querySelectorAll("g.mark-text.role-mark").forEach((group) => {
+    const found = /(?:^|\s)__deco__header(\d+)_title_marks(?:\s|$)/.exec(group.getAttribute("class") ?? "");
+    if (!found) return;
+    const column = levelColumn(records, "rows_dim", Number(found[1]), dimensions);
+    const element = group.querySelector(":scope > text");
+    if (column && column !== MEASURE_NAMES_COLUMN && element) out.push({ element, key: dimensions[column] });
   });
   return out;
 }
@@ -276,7 +314,7 @@ function shownOrder(dragged: Header, headers: Header[]): Scalar[] {
  * 對應的元素判斷（複本與原圖的元素順序相同）；複本的欄標題與原圖左右對齊、列標題上下對齊，排列的位置照樣以
  * 原圖計算。
  */
-function headerAt(chart: HTMLElement, svg: SVGSVGElement, headers: Header[], x: number, y: number): Header | null {
+export function headerAt<T extends { element: Element }>(chart: HTMLElement, svg: SVGSVGElement, headers: T[], x: number, y: number): T | null {
   const within = (box: DOMRect, slack = 2) => x >= box.left - slack && x <= box.right + slack && y >= box.top - slack && y <= box.bottom + slack;
   const layers = Array.from(chart.querySelectorAll<HTMLElement>(".frozen"))
     .filter((layer) => within(layer.getBoundingClientRect(), 0))
@@ -388,4 +426,14 @@ export function startHeaderDrag(
   document.addEventListener("mousemove", move);
   document.addEventListener("mouseup", up);
   return true;
+}
+
+/** 圖例的項目（顯示的文字）是哪個欄位的哪個值；Measure Names 的圖例是量值在 Measure Values 卡上的位置。 */
+export function legendMember(spec: Spec, field: string, label: string): { key: string; value: Scalar } | null {
+  const dimensions = (spec.usermeta?.dimensions ?? {}) as Record<string, string>;
+  const row = ((spec.data?.values ?? []) as Record<string, unknown>[]).find((r) => String(r[field]) === label);
+  if (!row) return null;
+  if (field === MEASURE_NAMES_COLUMN) return MEASURE_INDEX_COLUMN in row ? { key: MEASURE_NAMES_KEY, value: row[MEASURE_INDEX_COLUMN] as Scalar } : null;
+  const column = columnOf(field, dimensions);
+  return column ? { key: dimensions[column], value: (row[column] ?? null) as Scalar } : null;
 }

@@ -54,10 +54,12 @@ import {
   pendingTitle,
   restoredState,
   setDrill,
+  setLegendMode,
   setSort,
   SHARE_PARAM,
   stateFor,
   legendClicked,
+  legendModes,
   tooltipStateFor,
   type ViewState,
   withUrlState,
@@ -71,7 +73,7 @@ import { Editor } from "./editor/Editor";
 import { StoryEditor } from "./editor/StoryEditor";
 import { DatasourceFrame, DesktopMenuBar, type TabKind, WorkspaceContext, type WorkspaceInfo } from "./editor/Workspace";
 import { StoryView } from "./Story";
-import type { CaseInfo, DatasourceSummary, IR, Me, ProjectInfo, TableauView, WorkbookSummary } from "./types";
+import type { CaseInfo, DatasourceSummary, IR, Me, ProjectInfo, RenderResponse, TableauView, WorkbookSummary } from "./types";
 import { PageControl, pagesOf } from "./PageControl";
 import { PageSetupDialog, type PagesPrinting } from "./PageSetup";
 import { SheetControls } from "./SheetControls";
@@ -893,6 +895,8 @@ function WorkbookPage({
   // 復原、重做：檢視狀態的歷程（篩選、參數、選取、動作）；重新整理：遞增後重新查詢
   const [history, setHistory] = useState<{ past: ViewState[]; future: ViewState[] }>({ past: [], future: [] });
   const [refresh, setRefresh] = useState(0);
+  /** 單獨檢視的工作表最近一次查詢的回應（工作表旁的篩選卡顯示相對日期實際的範圍） */
+  const [sheetRender, setSheetRender] = useState<RenderResponse | null>(null);
   const [access, setAccess] = useState<ViewerAccess | null>(null);
   const [dialog, setDialog] = useState<"crosstab" | "data" | "print" | null>(null);
   const [customName, setCustomName] = useState<string | null>(null);
@@ -1646,9 +1650,21 @@ function WorkbookPage({
                 const next = legendClicked(view, worksheet.id, key, value, additive);
                 if (next !== view) changeView(next);
               }}
+              legendModes={legendModes(ir, view, worksheet.id)}
+              onLegendMode={(key, twoWay) => changeView(setLegendMode(view, worksheet.id, key, twoWay))}
+              onRendered={setSheetRender}
             />
           </div>
-          {view && <SheetControls ir={ir} workbook={workbook} worksheet={worksheet} view={view} onView={changeView} />}
+          {view && (
+            <SheetControls
+              ir={ir}
+              workbook={workbook}
+              worksheet={worksheet}
+              view={view}
+              onView={changeView}
+              dates={sheetRender?.worksheet === worksheet.id ? sheetRender.relative_dates : undefined}
+            />
+          )}
         </div>
       )}
       {story && (

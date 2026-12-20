@@ -2,8 +2,8 @@
 
 import { FilterControl, ParameterControl, SetControl } from "./Controls";
 import { applyFilter } from "./Dashboard";
-import { stateFor, type ViewState } from "./state";
-import type { IR, Worksheet, Zone } from "./types";
+import { setCard, stateFor, type ViewState } from "./state";
+import type { IR, RenderResponse, Worksheet, Zone } from "./types";
 
 export function SheetControls({
   ir,
@@ -11,12 +11,15 @@ export function SheetControls({
   worksheet,
   view,
   onView,
+  dates,
 }: {
   ir: IR;
   workbook: string;
   worksheet: Worksheet;
   view: ViewState;
   onView: (view: ViewState) => void;
+  /** 相對日期篩選實際的日期範圍（這張工作表查詢的回應） */
+  dates?: RenderResponse["relative_dates"];
 }) {
   const controls = worksheet.controls ?? [];
   if (controls.length === 0) return null;
@@ -74,6 +77,9 @@ export function SheetControls({
             state={view.sheetFilters[worksheet.id]}
             onChange={(key, value) => onView({ ...view, sheetFilters: applyFilter(ir, view.sheetFilters, worksheet.id, key, value) })}
             query={stateFor(ir, worksheet.id, view)}
+            card={view.cards?.[worksheet.id]}
+            onCard={(key, choice) => onView(setCard(view, worksheet.id, key, choice))}
+            dates={dates}
           />
         );
       })}
