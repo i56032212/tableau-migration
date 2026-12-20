@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from tmig.catalog import Catalog, Report
-from tmig.schedule.runner import Job, RunRecord
+from tmig.schedule.runner import Job, RunRecord, failure_text
 from tmig_service.schedules import SUSPEND_AFTER, atomic_replace, file_lock
 from tmig_service.site import SiteStore
 
@@ -387,12 +387,12 @@ class AlertChecker:
             elif throttled == len(matched):
                 detail = "條件成立，這段期間已經寄過"
             elif self.mail is None:
-                detail = "條件成立；沒有郵件設定（--mail），沒有寄出"
+                detail = "條件成立；排程器沒有郵件設定，沒有寄出"
             else:
                 detail = "條件成立；收件人在站台中沒有 email，沒有寄出"
             status: Literal["ok", "failed"] = "ok"
         except Exception as exc:  # 一個警示失敗不影響其他警示
-            detail, status = f"{type(exc).__name__}: {exc}", "failed"
+            detail, status = failure_text(exc), "failed"
         self._record(alert, status, now, sent)
         record = RunRecord(
             job=f"alert:{alert.id}",

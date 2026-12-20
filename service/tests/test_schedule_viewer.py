@@ -90,6 +90,10 @@ def test_schedules_and_subscriptions(tmp_path: Path) -> None:
         page.get_by_role("button", name="儲存").click()
         expect(page.locator(".success")).to_have_text("已設定時區")
         expect(page.locator(".scheduler-status")).to_contain_text("排程器沒有在執行")
+        # 啟動的做法收在「怎麼啟動排程器」裡，不直接把命令列放在畫面上
+        expect(page.locator(".scheduler-status code").first).to_be_hidden()
+        page.locator(".scheduler-status summary").click()
+        expect(page.locator(".scheduler-status")).to_contain_text("tmig schedule serve")
         # 同時執行的工作數上限（預設 2）
         workers = page.locator(".workers-row")
         expect(workers).to_contain_text("最多 2 個工作（預設）")
@@ -119,15 +123,45 @@ def test_schedules_and_subscriptions(tmp_path: Path) -> None:
         expect(monday).to_contain_text("每週一 08:30")
         expect(monday).to_contain_text("依序")
 
-        # 工作：新增萃取更新、立即執行（排入佇列）
-        page.click("nav.tabs >> text=工作")
+        # 工作：萃取更新、訂閱、資料警示各一個分頁；新增萃取更新、立即執行（排入佇列）
+        nav = page.get_by_role("navigation", name="站台管理")
+        nav.get_by_role("link", name="工作").click()
+        kinds = page.get_by_role("navigation", name="工作的類型")
+        expect(kinds.get_by_role("button")).to_have_text(["萃取更新0", "訂閱0", "資料警示0"])
         page.get_by_role("button", name="新增萃取更新").click()
         page.get_by_role("dialog").get_by_role("button", name="新增").click()
         row = page.locator("tr[data-task]")
         expect(row).to_contain_text("Superstore／ds_orders")
-        row.get_by_role("button", name="立即執行").click()
+        expect(kinds.get_by_role("button", name="萃取更新")).to_have_text("萃取更新1")
+        row.get_by_role("button", name="「Superstore／ds_orders」的動作").click()
+        page.get_by_role("menuitem", name="立即執行").click()
         expect(page.locator(".success")).to_contain_text("已排入佇列")
         expect(page.locator(".scheduler-status")).to_contain_text("1 個工作排隊中")
+        # 勾選後用「動作」改優先順序
+        page.get_by_label("選取 Superstore／ds_orders").check()
+        page.get_by_role("button", name="動作", exact=True).click()
+        page.get_by_role("menuitem", name="變更優先順序…").click()
+        dialog = page.get_by_role("dialog", name="變更優先順序")
+        dialog.get_by_role("spinbutton").fill("10")
+        dialog.get_by_role("button", name="儲存").click()
+        expect(page.locator(".success")).to_have_text("已更新萃取更新")
+        assert ScheduleStore(tmp_path / "store").data().extract_refreshes[0].priority == 10
+        # 排程：整個排程立即執行（排程上的工作都排入佇列）、停用與啟用
+        nav.get_by_role("link", name="排程").click()
+        daily = page.locator("tr[data-schedule]", has_text="每天 6 點")
+        daily.get_by_role("button", name="「每天 6 點」的動作").click()
+        page.get_by_role("menuitem", name="立即執行").click()
+        expect(page.locator(".success")).to_contain_text("已把 1 個工作排入佇列")
+        daily.get_by_role("button", name="「每天 6 點」的動作").click()
+        page.get_by_role("menuitem", name="停用").click()
+        expect(page.locator(".success")).to_have_text("已停用排程")
+        expect(daily).to_contain_text("停用")
+        page.get_by_label("全選").check()
+        page.get_by_role("button", name="動作", exact=True).click()
+        page.get_by_role("menuitem", name="啟用").click()
+        expect(page.locator(".success")).to_have_text("已啟用排程")
+        assert {s.state for s in ScheduleStore(tmp_path / "store").data().schedules} == {"Active"}
+        nav.get_by_role("link", name="工作").click()
 
         # 排程器（報表庫模式）執行佇列中的工作：結果出現在工作與執行紀錄中
         root = tmp_path / "store"
@@ -141,13 +175,28 @@ def test_schedules_and_subscriptions(tmp_path: Path) -> None:
             on_result=FailurePolicy(schedules, SiteStore(root)),
         )
         scheduler.beat()
-        assert [r.status for r in scheduler.tick()] == ["ok"]
+        assert [r.status for r in scheduler.tick()] == ["ok", "ok"]
         page.reload()
         expect(page.locator("tr[data-task]")).to_contain_text("成功")
         expect(page.locator(".scheduler-status")).to_contain_text("排程器執行中")
-        page.locator("tr[data-task]").get_by_role("button", name="紀錄").click()
+        page.get_by_role("button", name="「Superstore／ds_orders」的動作").click()
+        page.get_by_role("menuitem", name="紀錄").click()
+        # 背景工作（站台狀態）：只列這個工作，可以依結果篩選
+        page.wait_for_url(f"{url}/admin/status/runs")
+        expect(page.get_by_label("工作", exact=True)).to_have_value(
+            f"extract:{ScheduleStore(tmp_path / 'store').data().extract_refreshes[0].id}"
+        )
         expect(page.locator(".admin-table")).to_contain_text("已更新 ds_orders 9994 列")
         expect(page.locator(".admin-table")).to_contain_text("立即執行（amy）")
+        expect(page.locator("tr[data-run]")).to_have_count(2)
+        expect(page.locator("tr[data-run]").first).to_contain_text(
+            "萃取更新：Superstore／ds_orders"
+        )
+        result = page.get_by_role("group", name="結果")
+        expect(result.get_by_role("button")).to_have_text(["全部 2", "成功 2", "失敗 0"])
+        result.get_by_role("button", name="失敗 0").click()
+        expect(page.locator("tr[data-run]")).to_have_count(0)
+        expect(page.locator(".admin-section")).to_contain_text("沒有符合的紀錄。")
 
         # bob 在檢視器的工具列訂閱 dashboard
         page.goto(f"{url}/")

@@ -100,7 +100,7 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         page.get_by_role("button", name="新增排程").click()
         page.get_by_role("dialog").get_by_label("名稱").fill("每天")
         page.get_by_role("dialog").get_by_role("button", name="儲存").click()
-        page.click("nav.tabs >> text=工作")
+        page.get_by_role("navigation", name="站台管理").get_by_role("link", name="工作").click()
         page.get_by_role("button", name="新增萃取更新").click()
         page.get_by_role("dialog").get_by_label("報表").select_option(label="資料源：訂單")
         page.get_by_role("dialog").get_by_role("button", name="新增").click()

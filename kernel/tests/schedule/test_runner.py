@@ -146,7 +146,7 @@ def test_plan_jobs(catalog: Catalog) -> None:
     assert jobs["extract:t1"].runnable and jobs["extract:t1"].priority == 70
     assert jobs["extract:t2"].label() == "萃取更新（增量）：SalesOverview"
     assert jobs["extract:t3"].problem == "找不到對應的報表（datasource：NoSuchPDS）"
-    assert jobs["extract:t4"].problem == "排程「暫停的」已暫停"
+    assert jobs["extract:t4"].problem == "排程「暫停的」已停用"
     assert jobs["extract:t5"].problem == "排程「壞掉的」無法辨識：不支援的排程頻率 'Yearly'"
     assert jobs["subscription:u1"].runnable
     assert jobs["subscription:u1"].label() == "訂閱「週報」：alice ← Sales by Region"
@@ -179,7 +179,7 @@ def test_ticks_run_due_jobs_in_priority_order(tmp_path: Path, catalog: Catalog) 
     # 同時到期：優先順序數字小的先（每 2 小時的 10、訂閱 50、每天 6 點的 70）
     assert [r.job for r in records] == ["extract:t2", "subscription:u1", "extract:t1"]
     assert [r.status for r in records] == ["ok", "failed", "ok"]
-    assert records[1].detail == "RuntimeError: SMTP 無法連線"
+    assert records[1].detail == "SMTP 無法連線（RuntimeError）"
     assert scheduler.due["extract:t2"] == at(2, 8)
     assert scheduler.due["extract:t1"] == at(3, 6)
     assert scheduler.due["subscription:u1"] == at(3, 6)  # 失敗也排定下一次
@@ -215,7 +215,7 @@ def test_manual_run_and_missing_handler(tmp_path: Path, catalog: Catalog) -> Non
     scheduler = Scheduler(jobs, "Asia/Taipei", {}, tmp_path, clock)
     job = next(j for j in jobs if j.id == "extract:t1")
     record = scheduler.run(job)
-    assert record.status == "failed" and "沒有處理 extract 工作的程式" in record.detail
+    assert record.status == "failed" and record.detail == "排程器沒有設定處理萃取更新的程式"
     assert record.due == at(2, 5).isoformat()
 
 

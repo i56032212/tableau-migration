@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { request } from "./api";
-import { ScheduleTabs } from "./AdminSchedules";
+import { forEach, RowMenu, SelectAll, SelectionActions, SelectRow, useSelection } from "./adminList";
+import { ScheduleTabs, TASK_TABS, type TaskTab } from "./AdminSchedules";
 import { datasourceApi, type DatasourceItem, PublishDatasourceDialog } from "./Datasources";
 import { ChecklistDialog, ConfirmDialog, PromptDialog } from "./dialogs";
 import { formatTime, Modal } from "./Server";
@@ -210,39 +211,72 @@ const ACTION_NAMES: Record<string, string> = {
   "task.update": "修改萃取更新",
   "task.delete": "刪除萃取更新",
   "task.run": "立即執行",
+  "schedule.run": "立即執行排程上的工作",
+  "task.result": "萃取更新的結果",
+  "alert.create": "建立資料警示",
+  "alert.update": "修改資料警示",
+  "alert.delete": "刪除資料警示",
+  "alert.suspend": "資料警示連續失敗而暫停",
+  "datasource.publish": "發布資料源",
+  "datasource.update": "修改資料源",
+  "datasource.delete": "刪除資料源",
   "task.suspend": "連續失敗而暫停",
   "subscription.create": "新增訂閱",
   "subscription.update": "修改訂閱",
   "subscription.delete": "刪除訂閱",
 };
 
-type Tab = "content" | "users" | "groups" | "schedules" | "tasks" | "runs" | "usage" | "changes";
-const TABS: [Tab, string][] = [
-  ["content", "內容與權限"],
+type Tab = "content" | "users" | "groups" | "schedules" | "tasks" | "status";
+type StatusTab = "runs" | "usage" | "changes";
+/** 左邊的導覽列：站台管理的幾個區域（使用者、群組、排程、工作、站台狀態的分法照 Tableau Server）。 */
+const NAV: [Tab, string][] = [
+  ["content", "內容"],
   ["users", "使用者"],
   ["groups", "群組"],
   ["schedules", "排程"],
   ["tasks", "工作"],
-  ["runs", "執行紀錄"],
+  ["status", "站台狀態"],
+];
+const STATUS_TABS: [StatusTab, string][] = [
+  ["runs", "背景工作"],
   ["usage", "使用統計"],
   ["changes", "修改紀錄"],
 ];
 
-export function AdminPage({ me, tab, go }: { me: Me; tab?: string; go: (to: string) => void }) {
+/** 網址 → 區域與分頁。之前的網址（/admin/runs、/admin/usage、/admin/changes）照樣可以用。 */
+function adminRoute(tab?: string, sub?: string): { tab: Tab; sub?: string } {
+  if (tab === "runs" || tab === "usage" || tab === "changes") return { tab: "status", sub: tab };
+  if (tab === "status") return { tab, sub: STATUS_TABS.some(([t]) => t === sub) ? sub : "runs" };
+  if (tab === "tasks") return { tab, sub: TASK_TABS.some(([t]) => t === sub) ? sub : "extracts" };
+  return { tab: NAV.some(([t]) => t === tab) ? (tab as Tab) : "content" };
+}
+
+export function AdminPage({
+  me,
+  tab,
+  sub,
+  go,
+}: {
+  me: Me;
+  tab?: string;
+  sub?: string;
+  go: (to: string) => void;
+}) {
   const [site, setSite] = useState<Site | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const current: Tab = TABS.some(([t]) => t === tab) ? (tab as Tab) : "content";
-  const reload = useCallback(() => {
+  const route = adminRoute(tab, sub);
+  const current = route.tab;
+  const reload = useCallback((keepError = false) => {
     adminApi
       .site()
       .then((data) => {
         setSite(data);
-        setError(null);
+        if (!keepError) setError(null);
       })
       .catch((e: Error) => setError(e.message));
   }, []);
-  useEffect(reload, [reload]);
+  useEffect(() => reload(), [reload]);
   /** 執行一個修改：成功後重新讀取站台資料，失敗時顯示原因。 */
   const run = useCallback(
     async (work: () => Promise<unknown>, done?: string) => {
@@ -254,6 +288,8 @@ export function AdminPage({ me, tab, go }: { me: Me; tab?: string; go: (to: stri
         return true;
       } catch (e) {
         setError((e as Error).message);
+        // 一次改多個時前面幾個可能已經改了：清單照樣重新讀取（失敗的原因留在畫面上）
+        reload(true);
         return false;
       }
     },
@@ -266,7 +302,7 @@ export function AdminPage({ me, tab, go }: { me: Me; tab?: string; go: (to: stri
   // 換分頁時清掉上一個分頁的訊息
   useEffect(() => {
     setNotice(null);
-  }, [current]);
+  }, [current, route.sub]);
   if (!me.user?.admin) {
     return (
       <main className="home">
@@ -275,54 +311,86 @@ export function AdminPage({ me, tab, go }: { me: Me; tab?: string; go: (to: stri
       </main>
     );
   }
+  const link = (to: string) => (e: React.MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    go(to);
+  };
+  const count = site ? { users: site.users.length, groups: site.groups.length }[current as string] : undefined;
+  const scheduleTab =
+    current === "schedules" || current === "tasks"
+      ? current
+      : current === "status" && route.sub === "runs"
+        ? "runs"
+        : null;
   return (
-    <main className="home admin">
-      <div className="home-header">
-        <h1>站台管理</h1>
-        <a
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
-            go("/");
-          }}
-        >
-          回到報表
+    <div className="admin-shell">
+      <nav className="admin-nav" aria-label="站台管理">
+        <a className="admin-nav-back" href="/" onClick={link("/")}>
+          ← 回到報表
         </a>
-      </div>
-      {site && (
-        <p className="hint">
-          {site.source ? `匯入自 ${site.source}` : "新建的站台"}
-          {site.updated_at ? `；最後修改 ${formatTime(site.updated_at)}` : ""}
-        </p>
-      )}
-      <nav className="tabs" aria-label="站台管理">
-        {TABS.map(([key, label]) => (
-          <button
+        <div className="admin-nav-title">站台管理</div>
+        {NAV.map(([key, label]) => (
+          <a
             key={key}
-            type="button"
+            href={`/admin/${key}`}
             className={key === current ? "active" : ""}
-            onClick={() => go(`/admin/${key}`)}
+            aria-current={key === current ? "page" : undefined}
+            onClick={link(`/admin/${key}`)}
           >
             {label}
-          </button>
+          </a>
         ))}
+        {site && (
+          <p className="hint admin-nav-note">
+            {site.source ? `匯入自 ${site.source}` : "新建的站台"}
+            {site.updated_at ? `；最後修改 ${formatTime(site.updated_at)}` : ""}
+          </p>
+        )}
       </nav>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && <p className="success">{notice}</p>}
-      {!site && !error && <p>載入中…</p>}
-      {site && current === "content" && <ContentTab site={site} run={run} />}
-      {site && current === "users" && <UsersTab site={site} me={me} run={run} />}
-      {site && current === "groups" && <GroupsTab site={site} run={run} />}
-      {(current === "schedules" || current === "tasks" || current === "runs") && (
-        <ScheduleTabs tab={current} go={go} notify={notify} />
-      )}
-      {current === "usage" && <UsageTab />}
-      {current === "changes" && <ChangesTab />}
-    </main>
+      <main className="admin admin-main">
+        <h1>
+          {NAV.find(([key]) => key === current)?.[1]}
+          {count !== undefined && <span className="admin-count">{count}</span>}
+        </h1>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        {notice && <p className="success">{notice}</p>}
+        {current === "status" && (
+          <nav className="tabs" aria-label="站台狀態">
+            {STATUS_TABS.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={key === route.sub ? "active" : ""}
+                aria-current={key === route.sub ? "page" : undefined}
+                onClick={() => go(`/admin/status/${key}`)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+        )}
+        {!site && !error && <p>載入中…</p>}
+        {site && current === "content" && <ContentTab site={site} run={run} />}
+        {site && current === "users" && <UsersTab site={site} me={me} run={run} />}
+        {site && current === "groups" && <GroupsTab site={site} run={run} />}
+        {/* 排程、工作、背景工作是同一個元件：從工作的「紀錄」跳到背景工作時要留著選的工作 */}
+        {scheduleTab && (
+          <ScheduleTabs
+            tab={scheduleTab}
+            sub={current === "tasks" ? (route.sub as TaskTab) : undefined}
+            go={go}
+            notify={notify}
+          />
+        )}
+        {current === "status" && route.sub === "usage" && <UsageTab />}
+        {current === "status" && route.sub === "changes" && <ChangesTab />}
+      </main>
+    </div>
   );
 }
 
@@ -1236,115 +1304,328 @@ function RulesTable({
 
 function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
   const [adding, setAdding] = useState(false);
-  const [groupsOf, setGroupsOf] = useState<SiteUser | null>(null);
   const [editing, setEditing] = useState<SiteUser | null>(null);
-  const [removing, setRemoving] = useState<SiteUser | null>(null);
+  const [roleOf, setRoleOf] = useState<SiteUser[] | null>(null);
+  const [groupsOf, setGroupsOf] = useState<SiteUser[] | null>(null);
+  const [removing, setRemoving] = useState<SiteUser[] | null>(null);
   const [filter, setFilter] = useState("");
-  const shown = site.users.filter((u) =>
-    `${u.name} ${u.full_name ?? ""} ${u.email ?? ""}`.toLowerCase().includes(filter.trim().toLowerCase()),
+  const [role, setRole] = useState("");
+  const text = filter.trim().toLowerCase();
+  const shown = site.users.filter(
+    (u) =>
+      (!role || u.site_role === role) && `${u.name} ${u.full_name ?? ""} ${u.email ?? ""}`.toLowerCase().includes(text),
   );
+  const selection = useSelection(shown.map(userKey));
+  const chosen = shown.filter((u) => selection.has(userKey(u)));
+  const self = me.user?.username ?? "";
+  const login = (user: SiteUser) => (user.domain && user.domain !== "local" ? `${user.domain}\\${user.name}` : user.name);
   return (
     <section className="admin-section">
       <div className="admin-actions">
         <button type="button" className="primary" onClick={() => setAdding(true)}>
           新增使用者
         </button>
-        <input
-          type="search"
-          placeholder="搜尋使用者"
-          aria-label="搜尋使用者"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
+        <SelectionActions
+          selection={selection}
+          unit="位"
+          items={[
+            { label: "站台角色…", onSelect: () => setRoleOf(chosen) },
+            { label: "群組成員資格…", onSelect: () => setGroupsOf(chosen) },
+            { label: "移除…", danger: true, onSelect: () => setRemoving(chosen) },
+          ]}
         />
-        <span className="hint">共 {site.users.length} 位</span>
+        <span className="admin-filters">
+          <input
+            type="search"
+            placeholder="搜尋使用者"
+            aria-label="搜尋使用者"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <select aria-label="依站台角色篩選" value={role} onChange={(e) => setRole(e.target.value)}>
+            <option value="">全部的站台角色</option>
+            {site.site_roles.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_NAMES[r] ?? r}
+              </option>
+            ))}
+          </select>
+          {shown.length !== site.users.length && <span className="hint">顯示 {shown.length} 位</span>}
+        </span>
       </div>
       <table className="admin-table">
         <thead>
           <tr>
+            <SelectAll selection={selection} />
+            <th>顯示名稱</th>
             <th>使用者名稱</th>
-            <th>名稱</th>
-            <th>email</th>
             <th>站台角色</th>
             <th>群組</th>
+            <th>email</th>
             <th />
           </tr>
         </thead>
         <tbody>
-          {shown.map((user) => (
-            <tr key={`${user.domain ?? ""}\\${user.name}`} data-user={user.name}>
-              <td>{user.domain && user.domain !== "local" ? `${user.domain}\\${user.name}` : user.name}</td>
-              <td>{user.full_name ?? ""}</td>
-              <td>{user.email ?? ""}</td>
-              <td>
-                <select
-                  aria-label={`${user.name} 的站台角色`}
-                  value={user.site_role ?? ""}
-                  disabled={user.name === me.user?.username}
-                  onChange={(e) =>
-                    void run(
-                      () =>
-                        adminApi.updateUser(user, {
-                          site_role: e.target.value,
-                        }),
-                      "已更新站台角色",
-                    )
-                  }
-                >
-                  {!site.site_roles.includes(user.site_role ?? "") && (
-                    <option value={user.site_role ?? ""}>{user.site_role ?? "—"}</option>
-                  )}
-                  {site.site_roles.map((role) => (
-                    <option key={role} value={role}>
-                      {ROLE_NAMES[role] ?? role}
-                    </option>
-                  ))}
-                </select>
-              </td>
-              <td>{user.groups.filter((g) => g !== "All Users").join("、")}</td>
-              <td className="actions">
-                <button type="button" className="link" onClick={() => setEditing(user)}>
-                  編輯
-                </button>
-                <button type="button" className="link" onClick={() => setGroupsOf(user)}>
-                  群組
-                </button>
-                <button
-                  type="button"
-                  className="link danger-link"
-                  disabled={user.name === me.user?.username}
-                  onClick={() => setRemoving(user)}
-                >
-                  刪除
-                </button>
-              </td>
-            </tr>
-          ))}
+          {shown.map((user) => {
+            const groups = user.groups.filter((g) => g !== "All Users");
+            return (
+              <tr key={userKey(user)} data-user={user.name} className={selection.has(userKey(user)) ? "selected" : ""}>
+                <SelectRow selection={selection} id={userKey(user)} name={user.name} />
+                <td>
+                  <button type="button" className="link name-link" onClick={() => setEditing(user)}>
+                    {user.full_name || user.name}
+                  </button>
+                </td>
+                <td>{login(user)}</td>
+                <td data-role={user.site_role ?? ""}>{ROLE_NAMES[user.site_role ?? ""] ?? user.site_role ?? "—"}</td>
+                <td title={groups.join("、")}>
+                  {groups.length}
+                  {groups.length > 0 && <span className="hint">（{groups.join("、")}）</span>}
+                </td>
+                <td>{user.email ?? ""}</td>
+                <td className="actions">
+                  <RowMenu
+                    name={user.name}
+                    items={[
+                      { label: "編輯…", onSelect: () => setEditing(user) },
+                      {
+                        label: "站台角色…",
+                        disabled: user.name === self,
+                        title: user.name === self ? "不能改自己的站台角色" : undefined,
+                        onSelect: () => setRoleOf([user]),
+                      },
+                      { label: "群組成員資格…", onSelect: () => setGroupsOf([user]) },
+                      {
+                        label: "移除…",
+                        danger: true,
+                        disabled: user.name === self,
+                        title: user.name === self ? "不能移除自己" : undefined,
+                        onSelect: () => setRemoving([user]),
+                      },
+                    ]}
+                  />
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
+      {shown.length === 0 && <p className="hint">沒有符合的使用者。</p>}
       {adding && <NewUserDialog site={site} onClose={() => setAdding(false)} run={run} />}
       {editing && <EditUserDialog user={editing} onClose={() => setEditing(null)} run={run} />}
-      {groupsOf && (
-        <ChecklistDialog
-          title={`「${groupsOf.name}」的群組`}
-          options={site.groups.map((g) => g.name)}
-          checked={groupsOf.groups}
-          onClose={() => setGroupsOf(null)}
-          onSave={(groups) => run(() => adminApi.updateUser(groupsOf, { groups }), "已更新群組")}
-        />
-      )}
-      {removing && (
-        <ConfirmDialog
-          title="刪除使用者"
-          message={
-            removing.owns > 0
-              ? `「${removing.name}」還擁有 ${removing.owns} 項內容，要先換擁有者才能刪除。`
-              : `刪除「${removing.name}」？刪除後不能再登入，權限設定中的這位使用者也一併移除。`
-          }
-          onClose={() => setRemoving(null)}
-          onConfirm={() => run(() => adminApi.deleteUser(removing), "已刪除使用者")}
-        />
-      )}
+      {roleOf && <SiteRoleDialog site={site} users={roleOf} self={self} onClose={() => setRoleOf(null)} run={run} />}
+      {groupsOf && <GroupMembershipDialog site={site} users={groupsOf} onClose={() => setGroupsOf(null)} run={run} />}
+      {removing && <RemoveUsersDialog users={removing} self={self} onClose={() => setRemoving(null)} run={run} />}
     </section>
+  );
+}
+
+function userKey(user: SiteUser): string {
+  return `${user.domain ?? ""}\\${user.name}`;
+}
+
+/** 站台角色：一位或選取的多位一起改（自己的不能改，免得把自己鎖在站台管理外面）。 */
+function SiteRoleDialog({
+  site,
+  users,
+  self,
+  onClose,
+  run,
+}: {
+  site: Site;
+  users: SiteUser[];
+  self: string;
+  onClose: () => void;
+  run: Run;
+}) {
+  const targets = users.filter((u) => u.name !== self);
+  const same = targets.every((u) => u.site_role === targets[0]?.site_role) ? targets[0]?.site_role : null;
+  const [role, setRole] = useState(same && site.site_roles.includes(same) ? same : "Viewer");
+  return (
+    <Modal
+      title={users.length === 1 ? `「${users[0].name}」的站台角色` : `${users.length} 位使用者的站台角色`}
+      onClose={onClose}
+    >
+      <label className="admin-field">
+        站台角色
+        <select autoFocus value={role} onChange={(e) => setRole(e.target.value)}>
+          {site.site_roles.map((r) => (
+            <option key={r} value={r}>
+              {ROLE_NAMES[r] ?? r}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="hint">站台角色決定一個人最多能做什麼；看不看得到某份報表另外由權限決定。</p>
+      {targets.length !== users.length && <p className="hint">選取的人裡有你自己：不會改自己的站台角色。</p>}
+      <div className="dialog-actions">
+        <button
+          type="button"
+          className="primary"
+          disabled={targets.length === 0}
+          onClick={() =>
+            void run(
+              () =>
+                forEach(
+                  targets,
+                  (u) => u.name,
+                  (u) => adminApi.updateUser(u, { site_role: role }),
+                ),
+              "已更新站台角色",
+            ).then((ok) => ok && onClose())
+          }
+        >
+          變更站台角色
+        </button>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+type Membership = "all" | "some" | "none";
+
+/** 群組成員資格：打勾的群組加入選取的每一位，取消的移出；選取的人裡只有一部分在的群組（短橫線）不動。 */
+function GroupMembershipDialog({
+  site,
+  users,
+  onClose,
+  run,
+}: {
+  site: Site;
+  users: SiteUser[];
+  onClose: () => void;
+  run: Run;
+}) {
+  const groups = site.groups.map((g) => g.name).filter((g) => g !== "All Users");
+  const [states, setStates] = useState<Record<string, Membership>>(() =>
+    Object.fromEntries(
+      groups.map((g) => {
+        const inside = users.filter((u) => u.groups.includes(g)).length;
+        return [g, inside === 0 ? "none" : inside === users.length ? "all" : "some"];
+      }),
+    ),
+  );
+  const [filter, setFilter] = useState("");
+  const save = () =>
+    forEach(
+      users,
+      (u) => u.name,
+      (u) => {
+        const next = new Set(u.groups);
+        for (const g of groups) {
+          if (states[g] === "all") next.add(g);
+          else if (states[g] === "none") next.delete(g);
+        }
+        const changed = next.size !== u.groups.length || u.groups.some((g) => !next.has(g));
+        return changed ? adminApi.updateUser(u, { groups: [...next] }) : Promise.resolve();
+      },
+    );
+  return (
+    <Modal
+      title={users.length === 1 ? `「${users[0].name}」的群組成員資格` : `${users.length} 位使用者的群組成員資格`}
+      onClose={onClose}
+    >
+      {groups.length > 8 && (
+        <input
+          type="search"
+          placeholder="搜尋群組"
+          aria-label="搜尋群組"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+      )}
+      {groups.length === 0 && <p className="hint">站台還沒有群組：先在「群組」新增。</p>}
+      <div className="checklist" role="group" aria-label="群組">
+        {groups
+          .filter((g) => g.toLowerCase().includes(filter.trim().toLowerCase()))
+          .map((g) => (
+            <label key={g}>
+              <input
+                type="checkbox"
+                checked={states[g] === "all"}
+                ref={(box) => {
+                  if (box) box.indeterminate = states[g] === "some";
+                }}
+                onChange={() => setStates({ ...states, [g]: states[g] === "all" ? "none" : "all" })}
+              />
+              {g}
+            </label>
+          ))}
+      </div>
+      <p className="hint">每個人都在「All Users」群組中，不用設定。</p>
+      <div className="dialog-actions">
+        <button
+          type="button"
+          className="primary"
+          onClick={() => void run(save, "已更新群組成員資格").then((ok) => ok && onClose())}
+        >
+          儲存
+        </button>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/** 移除使用者：還擁有內容的人要先換擁有者，移除時跳過並列出來。 */
+function RemoveUsersDialog({
+  users,
+  self,
+  onClose,
+  run,
+}: {
+  users: SiteUser[];
+  self: string;
+  onClose: () => void;
+  run: Run;
+}) {
+  const owners = users.filter((u) => u.owns > 0 && u.name !== self);
+  const targets = users.filter((u) => u.owns === 0 && u.name !== self);
+  const names = (list: SiteUser[]) => list.map((u) => u.name).join("、");
+  return (
+    <Modal title={users.length === 1 ? "移除使用者" : `移除 ${users.length} 位使用者`} onClose={onClose}>
+      {targets.length > 0 && (
+        <p>
+          移除 {targets.length > 3 ? `${targets.length} 位使用者` : `「${names(targets)}」`}
+          ？移除後不能再登入，權限設定中的這{targets.length > 1 ? "幾" : ""}位使用者也一併移除。
+        </p>
+      )}
+      {owners.length > 0 && (
+        <p className="warn-text">
+          {names(owners)} 還擁有內容（{owners.map((u) => `${u.owns} 項`).join("、")}），要先換擁有者才能移除
+          {targets.length > 0 ? "：這次不會移除" : ""}。
+        </p>
+      )}
+      {users.some((u) => u.name === self) && <p className="hint">不能移除自己。</p>}
+      <div className="dialog-actions">
+        <button
+          type="button"
+          className="danger"
+          disabled={targets.length === 0}
+          onClick={() =>
+            void run(
+              () =>
+                forEach(
+                  targets,
+                  (u) => u.name,
+                  (u) => adminApi.deleteUser(u),
+                ),
+              targets.length > 1 ? `已移除 ${targets.length} 位使用者` : "已移除使用者",
+            ).then((ok) => ok && onClose())
+          }
+        >
+          移除
+        </button>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -1451,18 +1732,28 @@ function GroupsTab({ site, run }: { site: Site; run: Run }) {
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState<Group | null>(null);
   const [members, setMembers] = useState<Group | null>(null);
-  const [removing, setRemoving] = useState<Group | null>(null);
+  const [removing, setRemoving] = useState<Group[] | null>(null);
+  // 「All Users」是每個人都在的群組，不能改名或刪除：不列入勾選
+  const builtin = (group: Group) => group.name === "All Users";
+  const selection = useSelection(site.groups.filter((g) => !builtin(g)).map((g) => g.name));
+  const chosen = site.groups.filter((g) => selection.has(g.name));
   return (
     <section className="admin-section">
       <div className="admin-actions">
         <button type="button" className="primary" onClick={() => setCreating(true)}>
           新增群組
         </button>
-        <span className="hint">群組名稱就是報表公式 ISMEMBEROF() 的引數；每個人都在「All Users」群組中。</span>
+        <SelectionActions
+          selection={selection}
+          unit="個"
+          items={[{ label: "刪除…", danger: true, onSelect: () => setRemoving(chosen) }]}
+        />
       </div>
+      <p className="hint">群組名稱就是報表公式 ISMEMBEROF() 的引數；每個人都在「All Users」群組中。</p>
       <table className="admin-table">
         <thead>
           <tr>
+            <SelectAll selection={selection} />
             <th>群組</th>
             <th>成員</th>
             <th />
@@ -1470,25 +1761,37 @@ function GroupsTab({ site, run }: { site: Site; run: Run }) {
         </thead>
         <tbody>
           {site.groups.map((group) => (
-            <tr key={group.name} data-group={group.name}>
-              <td>{group.name}</td>
+            <tr key={group.name} data-group={group.name} className={selection.has(group.name) ? "selected" : ""}>
+              {builtin(group) ? (
+                <td className="select-cell">
+                  <input type="checkbox" disabled aria-label="內建的群組，不能刪除" title="內建的群組，不能刪除" />
+                </td>
+              ) : (
+                <SelectRow selection={selection} id={group.name} name={group.name} />
+              )}
+              <td>
+                <button type="button" className="link name-link" onClick={() => setMembers(group)}>
+                  {group.name}
+                </button>
+              </td>
               <td>
                 {group.members.length} 位
-                <span className="hint">
-                  （{group.members.slice(0, 5).join("、")}
-                  {group.members.length > 5 ? "…" : ""}）
-                </span>
+                {group.members.length > 0 && (
+                  <span className="hint">
+                    （{group.members.slice(0, 5).join("、")}
+                    {group.members.length > 5 ? "…" : ""}）
+                  </span>
+                )}
               </td>
               <td className="actions">
-                <button type="button" className="link" onClick={() => setMembers(group)}>
-                  成員
-                </button>
-                <button type="button" className="link" onClick={() => setRenaming(group)}>
-                  改名
-                </button>
-                <button type="button" className="link danger-link" onClick={() => setRemoving(group)}>
-                  刪除
-                </button>
+                <RowMenu
+                  name={group.name}
+                  items={[
+                    { label: "成員…", onSelect: () => setMembers(group) },
+                    { label: "改名…", disabled: builtin(group), onSelect: () => setRenaming(group) },
+                    { label: "刪除…", danger: true, disabled: builtin(group), onSelect: () => setRemoving([group]) },
+                  ]}
+                />
               </td>
             </tr>
           ))}
@@ -1523,10 +1826,22 @@ function GroupsTab({ site, run }: { site: Site; run: Run }) {
       )}
       {removing && (
         <ConfirmDialog
-          title="刪除群組"
-          message={`刪除群組「${removing.name}」？成員不會被刪除，權限設定中的這個群組一併移除。`}
+          title={removing.length === 1 ? "刪除群組" : `刪除 ${removing.length} 個群組`}
+          message={`刪除群組「${removing.map((g) => g.name).join("、")}」？成員不會被刪除，權限設定中的這${
+            removing.length > 1 ? "幾" : ""
+          }個群組一併移除。`}
           onClose={() => setRemoving(null)}
-          onConfirm={() => run(() => adminApi.deleteGroup(removing.name), "已刪除群組")}
+          onConfirm={() =>
+            run(
+              () =>
+                forEach(
+                  removing,
+                  (g) => g.name,
+                  (g) => adminApi.deleteGroup(g.name),
+                ),
+              removing.length > 1 ? `已刪除 ${removing.length} 個群組` : "已刪除群組",
+            )
+          }
         />
       )}
     </section>

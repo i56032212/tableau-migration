@@ -577,12 +577,62 @@ textarea.formula { width: 100%; font-family: ui-monospace, "Cascadia Mono", Menl
 }
 
 /* 站台管理 */
-.home.admin { max-width: 1200px; }
+.admin-shell { display: flex; align-items: stretch; min-height: 100vh; }
+.admin-nav { flex: none; position: sticky; top: 0; align-self: flex-start; display: flex; flex-direction: column; gap: 2px; width: 196px; min-height: 100vh; padding: 14px 0; background: var(--panel); border-right: 1px solid var(--line); }
+.admin-nav a { display: block; padding: 7px 16px 7px 13px; border-left: 3px solid transparent; color: var(--ink); font-size: 14px; }
+.admin-nav a:hover { background: #f3f5f8; text-decoration: none; }
+.admin-nav a.active { border-left-color: var(--accent); background: #eef4fb; color: var(--accent); font-weight: 600; }
+.admin-nav a.admin-nav-back { margin-bottom: 6px; color: var(--accent); font-size: 13px; }
+.admin-nav-title { padding: 6px 16px 4px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
+.admin-nav-note { margin: auto 0 0; padding: 12px 16px 0; font-size: 12px; }
+.admin-main { flex: 1; min-width: 0; max-width: 1320px; padding: 20px 24px 40px; }
+.admin-main h1 { margin: 0 0 12px; font-size: 22px; font-weight: 600; }
+.admin-count { margin-left: 8px; font-size: 14px; font-weight: 400; color: var(--muted); }
 .admin .tabs { margin-top: 12px; }
+.admin .tabs .tab-count { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--muted); }
 .admin > .error, .admin > .success { margin: 8px 0; }
-.admin-section { background: var(--panel); border: 1px solid var(--line); border-top: none; padding: 12px; overflow-x: auto; }
+.admin-section { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 12px; overflow-x: auto; }
+.tabs + .admin-section { border-top: none; border-radius: 0 0 4px 4px; }
+.admin-section > p.hint { margin: 0 0 10px; }
+.admin-filters { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.admin-actions select { font: inherit; font-size: 13px; padding: 3px 6px; }
+/* 清單的勾選、「動作」選單與每一列的「…」選單 */
+.admin-table .select-cell { width: 28px; padding-right: 0; }
+.admin-table .select-cell input { margin: 0; vertical-align: middle; }
+.admin-table tr.selected td { background: #eef4fb; }
+.admin-table button.name-link { font-size: 13px; text-align: left; }
+.menu-button { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
+.menu-button:disabled { color: #a3a9b3; cursor: default; }
+.menu-button[aria-expanded="true"] { border-color: var(--accent); }
+.row-menu-button { background: none; border: 1px solid transparent; border-radius: 4px; padding: 0 8px; line-height: 20px; cursor: pointer; font-weight: 700; letter-spacing: 1px; color: var(--muted); }
+.row-menu-button:hover, .row-menu-button[aria-expanded="true"] { border-color: var(--line); background: var(--panel); color: var(--ink); }
+.list-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 168px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); }
+.list-menu [role="menuitem"] { border: 0; border-radius: 3px; background: none; padding: 5px 10px; text-align: left; white-space: nowrap; cursor: pointer; font-size: 13px; color: var(--ink); }
+.list-menu [role="menuitem"]:hover:not(:disabled), .list-menu [role="menuitem"]:focus-visible { background: #eef4fb; outline: none; }
+.list-menu [role="menuitem"]:disabled { color: #a3a9b3; cursor: default; }
+.list-menu [role="menuitem"].danger:not(:disabled) { color: var(--error); }
+.list-menu [role="menuitem"].divided { margin-top: 3px; padding-top: 7px; border-top: 1px solid var(--line); border-radius: 0 0 3px 3px; }
+.run-filter { display: inline-flex; }
+.run-filter button { margin-left: -1px; border: 1px solid var(--line); background: var(--panel); padding: 3px 10px; cursor: pointer; font-size: 13px; }
+.run-filter button:first-child { margin-left: 0; border-radius: 4px 0 0 4px; }
+.run-filter button:last-child { border-radius: 0 4px 4px 0; }
+.run-filter button.active { position: relative; background: var(--accent); border-color: var(--accent); color: #fff; }
+@media (max-width: 760px) {
+  .admin-shell { flex-direction: column; }
+  .admin-nav { position: static; align-self: stretch; flex-direction: row; flex-wrap: wrap; align-items: center; width: auto; min-height: 0; padding: 6px 8px; border-right: none; border-bottom: 1px solid var(--line); }
+  .admin-nav a { padding: 6px 10px; border-left: none; border-bottom: 3px solid transparent; }
+  .admin-nav a.active { border-bottom-color: var(--accent); }
+  .admin-nav a.admin-nav-back { margin-bottom: 0; }
+  .admin-nav-title, .admin-nav-note { display: none; }
+  .admin-main { padding: 12px; }
+}
 .admin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
-.admin-actions input[type="search"] { font: inherit; padding: 3px 6px; min-width: min(240px, 60vw); }
+.admin-actions input[type="search"] { font: inherit; font-size: 13px; padding: 4px 6px; min-width: min(240px, 60vw); }
+.admin-actions > button:not(.primary):not(.menu-button):not(.link) { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
+.admin-actions > button.primary { font-size: 13px; padding: 4px 12px; }
+.admin-actions > label { font-size: 14px; }
+.admin-section > p { font-size: 14px; margin: 6px 0 10px; }
+.admin .tabs button { font-size: 14px; padding: 5px 14px; }
 .admin-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .admin-table th, .admin-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .admin-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
@@ -607,6 +657,9 @@ button.danger-link { color: var(--error); }
 .scheduler-status.ok { background: #ecfdf3; color: #166534; }
 .scheduler-status.warn { background: #fff7ed; color: var(--warn); }
 .scheduler-status code { font-size: 12px; }
+.scheduler-status details { margin-top: 4px; }
+.scheduler-status summary { cursor: pointer; }
+.scheduler-status details p { margin: 4px 0 0; color: var(--ink); }
 .warn-text { color: var(--warn); }
 .run-ok { color: #166534; }
 .run-failed { color: var(--error); }

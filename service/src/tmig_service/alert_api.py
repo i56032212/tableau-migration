@@ -1,7 +1,7 @@
 """資料警示的 API（tmig_service.alerts）。
 
 - ``POST   /api/alert-options``：工作表中可以設定警示的量值與目前的範圍、能不能加入其他收件人
-- ``GET    /api/alerts``：我建立的與我收到的警示
+- ``GET    /api/alerts``：我建立的與我收到的警示（含報表與 view 給人看的名稱 ``report_name``、``view_name``）
 - ``POST   /api/alerts``：建立警示（要能檢視報表；收件人要能檢視報表並在站台中有 email；
   報表的擁有者、Project Leader 與站台管理員可以加入其他收件人）
 - ``PATCH|DELETE /api/alerts/{id}``：建立的人與站台管理員
@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from tmig.access.permissions import ADMIN_ROLES
+from tmig.catalog import Catalog
 from tmig.ir import IR
 from tmig.planner.identity import Identity
 from tmig_service.access import Grant
@@ -82,7 +83,9 @@ def alert_router(
     granted: Callable[[str, Identity | None], tuple[IR, Grant, str | None]],
     measures: Measures,
     owns: Callable[[Identity, str], bool],
+    catalog: Callable[[], Catalog] | None = None,
 ) -> APIRouter:
+    """catalog：查詢服務看得到的報表——清單上顯示報表發布時的名稱與 view 的名稱（不是網址裡的代號）。"""
     router = APIRouter()
 
     def actor(request: Request) -> Identity:
@@ -129,14 +132,26 @@ def alert_router(
             same(r, user.username) for r in alert.recipients
         )
 
+    def listed(items: list[DataAlert], user: Identity) -> list[dict[str, Any]]:
+        """清單用的資料：加上報表與 view 的名稱（報表已經不在時是 None，畫面上顯示代號）。"""
+        reports = {r.name: r for r in catalog().reports} if catalog is not None and items else {}
+        result: list[dict[str, Any]] = []
+        for alert in items:
+            report = reports.get(alert.report)
+            views = [*report.ir.dashboards, *report.ir.worksheets] if report is not None else []
+            result.append(
+                {
+                    **alert_json(alert, user.username),
+                    "report_name": report.label if report is not None else None,
+                    "view_name": next((v.name for v in views if v.id == alert.view), None),
+                }
+            )
+        return result
+
     @router.get("/api/alerts")
     def mine(request: Request) -> dict[str, Any]:
         user = actor(request)
-        return {
-            "alerts": [
-                alert_json(a, user.username) for a in alerts.data().alerts if involved(user, a)
-            ],
-        }
+        return {"alerts": listed([a for a in alerts.data().alerts if involved(user, a)], user)}
 
     @router.get("/api/admin/alerts")
     def all_alerts(request: Request) -> dict[str, Any]:
@@ -146,8 +161,8 @@ def alert_router(
         last = schedules.last_runs()
         return {
             "alerts": [
-                {**alert_json(a, user.username), "last_run": last.get(f"alert:{a.id}")}
-                for a in alerts.data().alerts
+                {**item, "last_run": last.get(f"alert:{item['id']}")}
+                for item in listed(alerts.data().alerts, user)
             ]
         }
 

@@ -144,6 +144,11 @@ export const scheduleApi = {
     request<{ queued: string; scheduler: SchedulerStatus }>(`/api/admin/jobs/${encodeURIComponent(job)}/run`, {
       method: "POST",
     }),
+  runSchedule: (id: string) =>
+    request<{ queued: string[]; skipped: { job: string; label: string; reason: string }[]; scheduler: SchedulerStatus }>(
+      `/api/admin/schedules/${encodeURIComponent(id)}/run`,
+      { method: "POST" },
+    ),
   runs: (job?: string) => request<RunItem[]>(`/api/admin/runs${job ? `?job=${encodeURIComponent(job)}` : ""}`),
   options: (report: string) =>
     request<SubscriptionOptions>(`/api/subscription-options?report=${encodeURIComponent(report)}`),
@@ -205,7 +210,10 @@ export interface AlertItem {
   owner: string;
   recipients: string[];
   report: string;
+  /** 報表發布時的名稱；報表已經不在時是 null */
+  report_name?: string | null;
   view: string;
+  view_name?: string | null;
   worksheet: string;
   measure: string;
   measure_name: string;

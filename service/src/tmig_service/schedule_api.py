@@ -8,6 +8,7 @@
   執行方式（Parallel／Serial）、暫停）
 - ``POST   /api/admin/extract-tasks``、``PATCH|DELETE /api/admin/extract-tasks/{id}``：萃取更新工作
 - ``POST   /api/admin/jobs/{job}/run``：立即執行（排入排程器的佇列；報表的擁有者也可以立即更新自己報表的萃取）
+- ``POST   /api/admin/schedules/{id}/run``：立即執行這個排程上所有的工作（暫停的與不能執行的略過）
 - ``GET    /api/admin/runs?job=&limit=``：執行紀錄
 
 每個登入者（與 Tableau 的「訂閱」相同）：
@@ -436,6 +437,44 @@ def schedule_router(
             data.schedules.remove(schedule)
 
         change(user, "schedule.delete", schedule_id, apply)
+
+    @router.post("/api/admin/schedules/{schedule_id}/run", status_code=202)
+    def run_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+        """立即執行這個排程上所有的工作（萃取更新與訂閱）：各自排入佇列，排程器依優先順序執行。
+        暫停的工作與不能執行的（對應不到報表等）略過，在回應中列出；排程本身停用時照樣可以手動執行。"""
+        user = admin(request)
+        data = schedules.data()
+        schedule = data.schedule(schedule_id)
+        if schedule is None:
+            raise HTTPException(404, "找不到排程")
+        planned = jobs(data)
+        members: list[tuple[str, bool]] = [
+            (f"extract:{t.id}", t.suspended)
+            for t in data.extract_refreshes
+            if t.schedule == schedule_id
+        ] + [
+            (f"subscription:{s.id}", s.suspended)
+            for s in data.subscriptions
+            if s.schedule == schedule_id
+        ]
+        queued_jobs: list[str] = []
+        skipped: list[dict[str, str]] = []
+        for job_id, suspended in members:
+            job = planned.get(job_id)
+            if job is None:
+                continue
+            if suspended:
+                skipped.append({"job": job_id, "label": job.label(), "reason": "已暫停"})
+            elif job.problem is not None and not job.suspended:
+                skipped.append({"job": job_id, "label": job.label(), "reason": job.problem})
+            else:
+                schedules.request_run(job_id, user.username)
+                queued_jobs.append(job_id)
+        if queued_jobs:
+            SiteStore(schedules.root).record(
+                user.username, "schedule.run", schedule_id, {"jobs": len(queued_jobs)}
+            )
+        return {"queued": queued_jobs, "skipped": skipped, "scheduler": schedules.status()}
 
     # ------------------------------------------------------------ 萃取更新工作
 

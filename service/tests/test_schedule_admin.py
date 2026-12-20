@@ -229,12 +229,25 @@ def test_admin_manages_schedules_and_tasks(tmp_path: Path, package: Path) -> Non
     assert run.status_code == 202
     assert [q["job"] for q in queued(tmp_path / "store" / "schedule-state")] == [body["job"]]
     assert login(app, "dan").post(f"/api/admin/jobs/{body['job']}/run").status_code == 403
+    # 整個排程立即執行：排程上的工作各自排入佇列
+    whole = amy.post(f"/api/admin/schedules/{daily.json()['id']}/run")
+    assert whole.status_code == 202 and whole.json()["queued"] == [body["job"]]
+    assert whole.json()["skipped"] == []
+    assert len(queued(tmp_path / "store" / "schedule-state")) == 2
+    assert amy.post("/api/admin/schedules/nope/run").status_code == 404
+    assert (
+        login(app, "dan").post(f"/api/admin/schedules/{daily.json()['id']}/run").status_code == 403
+    )
 
     # 排程還有工作時不能刪除；暫停、繼續工作
     busy = amy.delete(f"/api/admin/schedules/{daily.json()['id']}")
     assert busy.status_code == 422 and "還有 1 個工作" in busy.json()["detail"]
     paused = amy.patch(f"/api/admin/extract-tasks/{body['id']}", json={"suspended": True}).json()
     assert paused["suspended"] is True and paused["next_run"] is None
+    # 暫停的工作不跟著排程立即執行，在回應中列出
+    idle = amy.post(f"/api/admin/schedules/{daily.json()['id']}/run").json()
+    assert idle["queued"] == [] and [s["reason"] for s in idle["skipped"]] == ["已暫停"]
+    assert idle["skipped"][0]["job"] == body["job"]
     edited = amy.patch(
         f"/api/admin/extract-tasks/{body['id']}", json={"suspended": False, "refresh": "full"}
     ).json()
@@ -257,6 +270,7 @@ def test_admin_manages_schedules_and_tasks(tmp_path: Path, package: Path) -> Non
     actions = [c["action"] for c in amy.get("/api/admin/changes").json()]
     assert actions[:4] == ["schedule.delete", "task.delete", "schedule.update", "task.update"]
     assert "task.run" in actions and "schedule.settings" in actions
+    assert actions.count("schedule.run") == 1  # 沒有排入任何工作的那一次不記
 
 
 def test_self_service_subscriptions(tmp_path: Path, package: Path) -> None:

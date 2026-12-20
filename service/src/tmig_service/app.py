@@ -721,6 +721,7 @@ def create_app(
                     viewer_granted,
                     alert_measures,
                     manages,
+                    lambda: workspace_catalog(workspace, site),
                 )
             )
             app.include_router(

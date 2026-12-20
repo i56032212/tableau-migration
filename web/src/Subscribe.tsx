@@ -251,8 +251,8 @@ export function MySubscriptionsPage({ go }: { go: (to: string) => void }) {
   const run = useCallback(
     async (work: () => Promise<unknown>, done?: string) => {
       try {
-        await work();
-        setNotice(done ?? null);
+        const result = (await work()) as { warning?: string } | undefined;
+        setNotice(result?.warning ?? done ?? null);
         setError(null);
         reload();
         return true;

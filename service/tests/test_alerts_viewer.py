@@ -91,6 +91,9 @@ def test_create_and_manage_alert(tmp_path: Path) -> None:
         row = page.locator(f"tr[data-alert='{alert.id}']")
         expect(row).to_contain_text("Sales 高於或等於 250,000")
         expect(row).to_contain_text("最多每天一次")
+        # 報表與 view 是給人看的名稱，不是 view 的代號
+        expect(row).to_contain_text("superstore_demo／銷售總覽")
+        expect(row).not_to_contain_text(BOARD)
         row.get_by_role("button", name="暫停").click()
         # 「暫停」也是按鈕的文字：等到按鈕變成「繼續」（修改完成、清單重新讀取）才檢查
         expect(row.get_by_role("button", name="繼續")).to_be_visible()
@@ -102,8 +105,21 @@ def test_create_and_manage_alert(tmp_path: Path) -> None:
         with page.expect_navigation():
             page.select_option(".userbar select", "amy")
         page.goto(f"{url}/admin/tasks")
+        page.get_by_role("navigation", name="工作的類型").get_by_role(
+            "button", name="資料警示"
+        ).click()
+        page.wait_for_url(f"{url}/admin/tasks/alerts")
         admin_row = page.locator(f"tr[data-alert='{alert.id}']")
         expect(admin_row).to_contain_text("carol")
-        admin_row.get_by_role("button", name="繼續").click()
+        expect(admin_row).to_contain_text("superstore_demo／銷售總覽")
+        admin_row.get_by_role("button", name="的動作").click()
+        page.get_by_role("menuitem", name="繼續").click()
         expect(admin_row).to_contain_text("正常")
+        # 勾選後用「動作」暫停
+        admin_row.get_by_role("checkbox").check()
+        page.get_by_role("button", name="動作", exact=True).click()
+        page.get_by_role("menuitem", name="暫停").click()
+        expect(admin_row).to_contain_text("暫停")
+        paused = AlertStore(tmp_path / "store").get(alert.id)
+        assert paused is not None and paused.suspended is True
         browser.close()

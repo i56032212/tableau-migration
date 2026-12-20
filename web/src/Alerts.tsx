@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { forEach, type MenuItem, RowMenu, SelectAll, SelectionActions, SelectRow, useSelection } from "./adminList";
 import { ConfirmDialog } from "./dialogs";
 import { alertApi, type AlertItem, type AlertOptions, when } from "./schedules";
 import { Modal } from "./Server";
@@ -244,41 +245,111 @@ function AlertDialog({
 
 type Run = (work: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
-/** 警示清單：我的訂閱（admin 為 false）與站台管理的工作（admin 為 true）。 */
+/** 警示的報表與 view：給人看的名稱（發布時的名稱），報表已經不在時才是網址裡的代號。 */
+function alertTarget(alert: AlertItem): string {
+  const report = alert.report_name ?? alert.report;
+  return alert.view_name ? `${report}／${alert.view_name}` : report;
+}
+
+function AlertState({ alert }: { alert: AlertItem }) {
+  if (alert.suspended)
+    return (
+      <span className="warn-text">
+        暫停{alert.consecutive_failures ? `（連續失敗 ${alert.consecutive_failures} 次）` : ""}
+      </span>
+    );
+  if (alert.consecutive_failures) return <span className="warn-text">連續失敗 {alert.consecutive_failures} 次</span>;
+  return <>正常</>;
+}
+
+/** 警示清單：我的訂閱（admin 為 false）與站台管理的工作（admin 為 true：可以勾選，用「動作」一次處理）。 */
 export function AlertsTable({
   admin,
   timezone,
   run,
   showRuns,
+  onCount,
   version = 0,
 }: {
   admin: boolean;
   timezone: string | null;
   run: Run;
   showRuns?: (job: string) => void;
+  onCount?: (count: number) => void;
   version?: number;
 }) {
   const [alerts, setAlerts] = useState<AlertItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [removing, setRemoving] = useState<AlertItem | null>(null);
+  const [removing, setRemoving] = useState<AlertItem[] | null>(null);
   const reload = useCallback(() => {
     (admin ? alertApi.all() : alertApi.mine())
-      .then((data) => setAlerts(data.alerts))
+      .then((data) => {
+        setAlerts(data.alerts);
+        onCount?.(data.alerts.length);
+      })
       .catch((e: Error) => setError(e.message));
-  }, [admin]);
+  }, [admin, onCount]);
   useEffect(reload, [reload, version]);
-  const act = (work: () => Promise<unknown>, done: string) => void run(work, done).then((ok) => ok && reload());
+  const selection = useSelection((alerts ?? []).map((a) => a.id));
+  const act = (work: () => Promise<unknown>, done: string) => void run(work, done).then(() => reload());
+  const name = (alert: AlertItem) => alert.subject || alert.description;
   if (error) return <p className="error">{error}</p>;
   if (!alerts) return <p>載入中…</p>;
   if (alerts.length === 0)
     return <p className="hint">{admin ? "沒有資料警示。" : "沒有資料警示：在報表的工具列按「警示」。"}</p>;
+  const check = (list: AlertItem[]) => {
+    // 排程器有沒有在執行要等排入佇列的回應才知道：先在這裡記下，訊息由 notice 帶出去
+    let running = true;
+    const queued = `已${list.length > 1 ? `把 ${list.length} 個警示` : ""}排入佇列`;
+    void run(async () => {
+      await forEach(list, name, async (a) => {
+        running = (await alertApi.check(a.id)).scheduler.running;
+      });
+      return { warning: `${queued}${running ? "，排程器會在幾秒內檢查" : "；排程器沒有在執行，啟動後才會檢查"}` };
+    }, `${queued}，排程器會在幾秒內檢查`).then(() => reload());
+  };
+  const suspend = (list: AlertItem[], suspended: boolean) =>
+    act(
+      () =>
+        forEach(
+          list.filter((a) => a.suspended !== suspended),
+          name,
+          (a) => alertApi.update(a.id, { suspended }),
+        ),
+      suspended ? "已暫停" : "已繼續",
+    );
+  const actions = (list: AlertItem[], single: boolean): MenuItem[] => [
+    { label: "立即檢查", onSelect: () => check(list) },
+    ...(!single || !list[0].suspended
+      ? [{ label: "暫停", disabled: list.every((a) => a.suspended), onSelect: () => suspend(list, true) }]
+      : []),
+    ...(!single || list[0].suspended
+      ? [{ label: "繼續", disabled: list.every((a) => !a.suspended), onSelect: () => suspend(list, false) }]
+      : []),
+    ...(single && showRuns ? [{ label: "紀錄", onSelect: () => showRuns(`alert:${list[0].id}`) }] : []),
+    { label: "刪除…", danger: true, onSelect: () => setRemoving(list) },
+  ];
   return (
     <>
+      {admin && (
+        <div className="admin-actions">
+          <SelectionActions
+            selection={selection}
+            unit="個"
+            items={actions(
+              alerts.filter((a) => selection.has(a.id)),
+              false,
+            )}
+          />
+        </div>
+      )}
       <table className="admin-table">
         <thead>
           <tr>
+            {admin && <SelectAll selection={selection} />}
             <th>條件</th>
             <th>報表</th>
+            {admin && <th>擁有者</th>}
             <th>收件人</th>
             <th>頻率</th>
             <th>上次檢查</th>
@@ -290,67 +361,49 @@ export function AlertsTable({
           {alerts.map((alert) => {
             const manage = admin || alert.mine;
             return (
-              <tr key={alert.id} data-alert={alert.id}>
+              <tr key={alert.id} data-alert={alert.id} className={admin && selection.has(alert.id) ? "selected" : ""}>
+                {admin && <SelectRow selection={selection} id={alert.id} name={name(alert)} />}
                 <td>{alert.subject ? `${alert.subject}（${alert.description}）` : alert.description}</td>
-                <td>{alert.report}</td>
+                <td>{alertTarget(alert)}</td>
+                {admin && <td>{alert.owner}</td>}
                 <td>{alert.recipients.join("、")}</td>
                 <td>{alert.frequency_name}</td>
                 <td>{when(alert.last_checked, timezone)}</td>
                 <td>
-                  {alert.suspended ? (
-                    <span className="warn-text">
-                      暫停{alert.consecutive_failures ? `（連續失敗 ${alert.consecutive_failures} 次）` : ""}
-                    </span>
-                  ) : alert.consecutive_failures ? (
-                    <span className="warn-text">連續失敗 {alert.consecutive_failures} 次</span>
-                  ) : (
-                    "正常"
-                  )}
+                  <AlertState alert={alert} />
                 </td>
-                <td className="actions">
-                  {manage && (
-                    <>
+                {admin ? (
+                  <td className="actions">
+                    <RowMenu name={name(alert)} items={actions([alert], true)} />
+                  </td>
+                ) : (
+                  <td className="actions">
+                    {manage && (
+                      <>
+                        <button type="button" className="link" onClick={() => check([alert])}>
+                          立即檢查
+                        </button>
+                        <button type="button" className="link" onClick={() => suspend([alert], !alert.suspended)}>
+                          {alert.suspended ? "繼續" : "暫停"}
+                        </button>
+                      </>
+                    )}
+                    {!manage && (
                       <button
                         type="button"
                         className="link"
-                        onClick={() => act(() => alertApi.check(alert.id), "已排入佇列，排程器會在幾秒內檢查")}
+                        onClick={() => act(() => alertApi.leave(alert.id), "已不再收到這個警示")}
                       >
-                        立即檢查
+                        不再收到
                       </button>
-                      <button
-                        type="button"
-                        className="link"
-                        onClick={() =>
-                          act(
-                            () => alertApi.update(alert.id, { suspended: !alert.suspended }),
-                            alert.suspended ? "已繼續" : "已暫停",
-                          )
-                        }
-                      >
-                        {alert.suspended ? "繼續" : "暫停"}
+                    )}
+                    {manage && (
+                      <button type="button" className="link danger-link" onClick={() => setRemoving([alert])}>
+                        刪除
                       </button>
-                    </>
-                  )}
-                  {showRuns && (
-                    <button type="button" className="link" onClick={() => showRuns(`alert:${alert.id}`)}>
-                      紀錄
-                    </button>
-                  )}
-                  {!manage && (
-                    <button
-                      type="button"
-                      className="link"
-                      onClick={() => act(() => alertApi.leave(alert.id), "已不再收到這個警示")}
-                    >
-                      不再收到
-                    </button>
-                  )}
-                  {manage && (
-                    <button type="button" className="link danger-link" onClick={() => setRemoving(alert)}>
-                      刪除
-                    </button>
-                  )}
-                </td>
+                    )}
+                  </td>
+                )}
               </tr>
             );
           })}
@@ -358,10 +411,15 @@ export function AlertsTable({
       </table>
       {removing && (
         <ConfirmDialog
-          title="刪除資料警示"
-          message={`刪除資料警示「${removing.subject || removing.description}」？`}
+          title={removing.length === 1 ? "刪除資料警示" : `刪除 ${removing.length} 個資料警示`}
+          message={`刪除資料警示「${removing.map(name).join("、")}」？`}
           onClose={() => setRemoving(null)}
-          onConfirm={() => run(() => alertApi.remove(removing.id), "已刪除資料警示").then((ok) => (ok && reload(), ok))}
+          onConfirm={() =>
+            run(
+              () => forEach(removing, name, (a) => alertApi.remove(a.id)),
+              removing.length > 1 ? `已刪除 ${removing.length} 個資料警示` : "已刪除資料警示",
+            ).then((ok) => (reload(), ok))
+          }
         />
       )}
     </>

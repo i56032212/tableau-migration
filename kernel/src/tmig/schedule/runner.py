@@ -186,7 +186,7 @@ def _check_schedule(job: Job) -> Job:
             job.problem = f"排程「{schedule.name}」無法辨識：{schedule.problem or '沒有頻率'}"
             job.suspended = False
     elif schedule.state != "Active" and job.problem is None:
-        job.problem = f"排程「{schedule.name}」已暫停"
+        job.problem = f"排程「{schedule.name}」已停用"
         job.suspended = True
     return job
 
@@ -214,6 +214,24 @@ class RunRecord:
 
     def to_json(self) -> str:
         return json.dumps(self.__dict__, ensure_ascii=False)
+
+
+def missing_handler(kind: str) -> str:
+    """排程器沒有帶處理這類工作的程式時記下的原因（訂閱：啟動排程器時沒有給郵件設定）。"""
+    if kind == "subscription":
+        return "排程器沒有郵件設定，訂閱寄不出去"
+    name = {"extract": "萃取更新", "alert": "資料警示"}.get(kind, kind)
+    return f"排程器沒有設定處理{name}的程式"
+
+
+def failure_text(exc: BaseException) -> str:
+    """執行紀錄與通知信裡的失敗原因。平台自己的錯誤（訊息是寫給人看的）只留訊息；其他的例外（連線、
+    檔案系統、套件）在訊息後面附上類別名稱，追查時用得到（例如「連線被拒（ConnectionRefusedError）」）。"""
+    text = str(exc).strip()
+    name = type(exc).__name__
+    if type(exc).__module__.split(".")[0] in ("tmig", "tmig_service"):
+        return text or name
+    return f"{text}（{name}）" if text else name
 
 
 def request_run(state_dir: Path, job: str, user: str) -> str:
@@ -686,7 +704,7 @@ class Scheduler:
                     started=(run.started or self.clock()).isoformat(),
                     finished=now,
                     status="failed",
-                    detail=f"{type(exc).__name__}: {exc}",
+                    detail=failure_text(exc),
                     trigger=run.trigger,
                     requested_by=run.requested_by,
                 )
@@ -707,11 +725,11 @@ class Scheduler:
         handler = self.handlers.get(job.kind)
         try:
             if handler is None:
-                raise ScheduleError(f"沒有處理 {job.kind} 工作的程式")
+                raise ScheduleError(missing_handler(job.kind))
             detail = handler(job)
             status: Literal["ok", "failed"] = "ok"
         except Exception as exc:  # 一個工作失敗不影響其他工作
-            detail, status = f"{type(exc).__name__}: {exc}", "failed"
+            detail, status = failure_text(exc), "failed"
         record = RunRecord(
             job=job.id,
             kind=job.kind,
@@ -888,6 +906,7 @@ __all__ = [
     "Target",
     "claims",
     "extract_handler",
+    "failure_text",
     "last_runs",
     "plan_jobs",
     "queued",

@@ -147,6 +147,9 @@ def test_alert_api(demo: Path, tmp_path: Path) -> None:
     ).json()
     mine = carol.get("/api/alerts").json()["alerts"]
     assert {(a["id"], a["mine"]) for a in mine} == {(alert["id"], True), (shared["id"], False)}
+    # 清單上是報表與 view 給人看的名稱，不是網址裡的代號
+    assert {(a["report_name"], a["view_name"]) for a in mine} == {("superstore_demo", "銷售總覽")}
+    assert BOARD != "銷售總覽"
     # 只有建立的人與管理員可以修改；收件人可以不再收到
     assert carol.patch(f"/api/alerts/{shared['id']}", json={"threshold": 1}).status_code == 403
     assert carol.post(f"/api/alerts/{shared['id']}/leave").json()["recipients"] == ["amy"]

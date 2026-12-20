@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { forEach, type MenuItem, RowMenu, SelectAll, SelectionActions, SelectRow, useSelection } from "./adminList";
 import { AlertsTable } from "./Alerts";
 import { ConfirmDialog } from "./dialogs";
 import {
+  type AlertItem,
+  alertApi,
   type ExtractTaskItem,
   type Frequency,
   type FrequencyKind,
@@ -48,19 +51,87 @@ function SchedulerBanner({ data }: { data: ScheduleOverview }) {
       {status.queued.length > 0 && `；${status.queued.length} 個工作排隊等待立即執行`}
     </p>
   ) : (
-    <p className="scheduler-status warn">
-      排程器沒有在執行：排程與「立即執行」要等排程器啟動後才會執行（
-      <code>uv run tmig schedule serve --store &lt;報表庫&gt; --mail mail.toml</code>）
-      {status.queued.length > 0 && `；${status.queued.length} 個工作排隊中`}
-    </p>
+    <div className="scheduler-status warn">
+      排程器沒有在執行：排程與「立即執行」要等排程器啟動後才會執行
+      {status.queued.length > 0 && `；${status.queued.length} 個工作排隊中`}。
+      <details>
+        <summary>怎麼啟動排程器</summary>
+        <p>
+          排程器是與查詢服務分開的程式。安裝版（Windows 服務）：在 <code>server.toml</code> 把{" "}
+          <code>scheduler</code> 的 <code>enabled</code> 改成 <code>true</code>，再重新啟動服務。
+        </p>
+        <p>
+          從原始碼執行：<code>uv run tmig schedule serve --store &lt;報表庫&gt; --fixtures &lt;報表目錄&gt;</code>
+          ；要寄訂閱與警示的信時加上 <code>--mail &lt;郵件設定檔&gt;</code>。
+        </p>
+      </details>
+    </div>
   );
 }
 
 // ------------------------------------------------------------ 排程
 
+const KIND_NAMES: Record<string, string> = { Extract: "萃取更新", Subscription: "訂閱" };
+
 export function SchedulesTab({ data, run }: { data: ScheduleOverview; run: Run }) {
   const [editing, setEditing] = useState<ScheduleItem | "new" | null>(null);
-  const [removing, setRemoving] = useState<ScheduleItem | null>(null);
+  const [removing, setRemoving] = useState<ScheduleItem[] | null>(null);
+  const selection = useSelection(data.schedules.map((s) => s.id));
+  const chosen = data.schedules.filter((s) => selection.has(s.id));
+  const jobs = (schedule: ScheduleItem) => schedule.tasks + schedule.subscriptions;
+  /** 立即執行排程上所有的工作：排入佇列，暫停的與不能執行的略過。 */
+  const runNow = (schedules: ScheduleItem[]) =>
+    void run(async () => {
+      let queued = 0;
+      const skipped: string[] = [];
+      await forEach(
+        schedules,
+        (s) => s.name,
+        async (s) => {
+          const result = await scheduleApi.runSchedule(s.id);
+          queued += result.queued.length;
+          skipped.push(...result.skipped.map((item) => `${item.label}（${item.reason}）`));
+        },
+      );
+      const tail = skipped.length ? `；略過 ${skipped.length} 個：${skipped.slice(0, 3).join("、")}` : "";
+      if (queued === 0) return { warning: `排程上沒有可以執行的工作${tail}` };
+      const waiting = data.scheduler.running ? "排程器會在幾秒內執行" : "排程器沒有在執行，啟動後才會執行";
+      return { warning: `已把 ${queued} 個工作排入佇列，${waiting}${tail}` };
+    });
+  const setState = (schedules: ScheduleItem[], state: "Active" | "Suspended") =>
+    void run(
+      () =>
+        forEach(
+          schedules.filter((s) => s.state !== state),
+          (s) => s.name,
+          (s) => scheduleApi.updateSchedule(s.id, { state }),
+        ),
+      state === "Active" ? "已啟用排程" : "已停用排程",
+    );
+  const actions = (schedules: ScheduleItem[], single: boolean): MenuItem[] => [
+    ...(single ? [{ label: "編輯設定…", onSelect: () => setEditing(schedules[0]) }] : []),
+    { label: "立即執行", disabled: schedules.every((s) => jobs(s) === 0), onSelect: () => runNow(schedules) },
+    ...(!single || schedules[0].state !== "Active"
+      ? [
+          {
+            label: "啟用",
+            disabled: schedules.every((s) => s.state === "Active"),
+            onSelect: () => setState(schedules, "Active"),
+          },
+        ]
+      : []),
+    ...(!single || schedules[0].state === "Active"
+      ? [
+          {
+            label: "停用",
+            disabled: schedules.every((s) => s.state !== "Active"),
+            onSelect: () => setState(schedules, "Suspended"),
+          },
+        ]
+      : []),
+    { label: "刪除…", danger: true, onSelect: () => setRemoving(schedules) },
+  ];
+  const busy = removing?.filter((s) => jobs(s) > 0) ?? [];
   return (
     <section className="admin-section">
       <SchedulerBanner data={data} />
@@ -70,68 +141,49 @@ export function SchedulesTab({ data, run }: { data: ScheduleOverview; run: Run }
         <button type="button" className="primary" disabled={!data.timezone} onClick={() => setEditing("new")}>
           新增排程
         </button>
+        <SelectionActions selection={selection} unit="個" items={actions(chosen, false)} />
         {data.source && <span className="hint">匯入自 {data.source}</span>}
       </div>
       <table className="admin-table">
         <thead>
           <tr>
+            <SelectAll selection={selection} />
             <th>名稱</th>
-            <th>類型</th>
             <th>頻率</th>
-            <th>優先順序</th>
-            <th>執行方式</th>
-            <th>狀態</th>
+            <th>工作類型</th>
             <th>工作</th>
+            <th>執行方式</th>
+            <th>優先順序</th>
             <th>下次執行</th>
+            <th>狀態</th>
             <th />
           </tr>
         </thead>
         <tbody>
           {data.schedules.map((schedule) => (
-            <tr key={schedule.id} data-schedule={schedule.id}>
-              <td>{schedule.name}</td>
+            <tr key={schedule.id} data-schedule={schedule.id} className={selection.has(schedule.id) ? "selected" : ""}>
+              <SelectRow selection={selection} id={schedule.id} name={schedule.name} />
               <td>
-                {schedule.kind === "Subscription"
-                  ? "訂閱"
-                  : schedule.kind === "Extract"
-                    ? "萃取更新"
-                    : (schedule.kind ?? "—")}
+                <button type="button" className="link name-link" onClick={() => setEditing(schedule)}>
+                  {schedule.name}
+                </button>
               </td>
               <td>{schedule.description ?? <span className="error">無法辨識：{schedule.problem}</span>}</td>
-              <td>{schedule.priority ?? 50}</td>
-              <td>{schedule.execution === "Serial" ? "依序" : "平行"}</td>
-              <td>{schedule.state === "Active" ? "啟用" : <span className="warn-text">暫停</span>}</td>
+              <td>{schedule.kind ? (KIND_NAMES[schedule.kind] ?? schedule.kind) : "萃取更新與訂閱"}</td>
               <td>
-                {schedule.tasks + schedule.subscriptions}
+                {jobs(schedule)}
                 {schedule.subscriptions > 0 && schedule.tasks > 0 && (
                   <span className="hint">
                     （萃取 {schedule.tasks}、訂閱 {schedule.subscriptions}）
                   </span>
                 )}
               </td>
-              <td>{when(schedule.next_run, data.timezone)}</td>
+              <td>{schedule.execution === "Serial" ? "依序" : "平行"}</td>
+              <td>{schedule.priority ?? 50}</td>
+              <td>{schedule.state === "Active" ? when(schedule.next_run, data.timezone) : "—"}</td>
+              <td>{schedule.state === "Active" ? "啟用" : <span className="warn-text">停用</span>}</td>
               <td className="actions">
-                <button type="button" className="link" onClick={() => setEditing(schedule)}>
-                  修改
-                </button>
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() =>
-                    void run(
-                      () =>
-                        scheduleApi.updateSchedule(schedule.id, {
-                          state: schedule.state === "Active" ? "Suspended" : "Active",
-                        }),
-                      schedule.state === "Active" ? "已暫停排程" : "已繼續排程",
-                    )
-                  }
-                >
-                  {schedule.state === "Active" ? "暫停" : "繼續"}
-                </button>
-                <button type="button" className="link danger-link" onClick={() => setRemoving(schedule)}>
-                  刪除
-                </button>
+                <RowMenu name={schedule.name} items={actions([schedule], true)} />
               </td>
             </tr>
           ))}
@@ -143,14 +195,26 @@ export function SchedulesTab({ data, run }: { data: ScheduleOverview; run: Run }
       )}
       {removing && (
         <ConfirmDialog
-          title="刪除排程"
+          title={removing.length === 1 ? "刪除排程" : `刪除 ${removing.length} 個排程`}
           message={
-            removing.tasks + removing.subscriptions > 0
-              ? `排程「${removing.name}」還有 ${removing.tasks + removing.subscriptions} 個工作，要先移到其他排程或刪除。`
-              : `刪除排程「${removing.name}」？`
+            busy.length > 0
+              ? `排程「${busy.map((s) => s.name).join("、")}」還有工作（${busy
+                  .map((s) => `${jobs(s)} 個`)
+                  .join("、")}），要先移到其他排程或刪除。`
+              : `刪除排程「${removing.map((s) => s.name).join("、")}」？`
           }
           onClose={() => setRemoving(null)}
-          onConfirm={() => run(() => scheduleApi.deleteSchedule(removing.id), "已刪除排程")}
+          onConfirm={() =>
+            run(
+              () =>
+                forEach(
+                  removing,
+                  (s) => s.name,
+                  (s) => scheduleApi.deleteSchedule(s.id),
+                ),
+              removing.length > 1 ? `已刪除 ${removing.length} 個排程` : "已刪除排程",
+            )
+          }
         />
       )}
     </section>
@@ -504,30 +568,137 @@ function TaskState({ suspended, failures, problem }: { suspended: boolean; failu
   return <span>正常</span>;
 }
 
+export type TaskTab = "extracts" | "subscriptions" | "alerts";
+export const TASK_TABS: [TaskTab, string][] = [
+  ["extracts", "萃取更新"],
+  ["subscriptions", "訂閱"],
+  ["alerts", "資料警示"],
+];
+
+type RunNow = (jobs: { job: string; name: string }[]) => void;
+
+/** 工作：萃取更新、訂閱、資料警示各一個分頁（照 Tableau Server 的 Tasks 頁）。 */
 export function TasksTab({
   data,
+  sub,
+  go,
   run,
   showRuns,
 }: {
   data: ScheduleOverview;
+  sub: TaskTab;
+  go: (to: string) => void;
   run: Run;
   showRuns: (job: string) => void;
 }) {
-  const [adding, setAdding] = useState(false);
-  const [editingTask, setEditingTask] = useState<ExtractTaskItem | null>(null);
-  const [editingSub, setEditingSub] = useState<SubscriptionItem | null>(null);
-  const [removingTask, setRemovingTask] = useState<ExtractTaskItem | null>(null);
-  const [removingSub, setRemovingSub] = useState<SubscriptionItem | null>(null);
-  const tz = data.timezone;
-  const runNow = (job: string) =>
+  const [alerts, setAlerts] = useState<number | null>(null);
+  useEffect(() => {
+    alertApi
+      .all()
+      .then((loaded) => setAlerts(loaded.alerts.length))
+      .catch(() => setAlerts(null));
+  }, []);
+  const counts: Record<TaskTab, number | null> = {
+    extracts: data.extract_tasks.length,
+    subscriptions: data.subscriptions.length,
+    alerts,
+  };
+  const runNow: RunNow = (jobs) =>
     void run(
-      () => scheduleApi.run(job),
-      data.scheduler.running ? "已排入佇列，排程器會在幾秒內執行" : "已排入佇列；排程器沒有在執行，啟動後才會執行",
+      () =>
+        forEach(
+          jobs,
+          (j) => j.name,
+          (j) => scheduleApi.run(j.job),
+        ),
+      `已${jobs.length > 1 ? `把 ${jobs.length} 個工作` : ""}排入佇列${
+        data.scheduler.running ? "，排程器會在幾秒內執行" : "；排程器沒有在執行，啟動後才會執行"
+      }`,
     );
   return (
-    <section className="admin-section">
-      <SchedulerBanner data={data} />
-      <h3>萃取更新</h3>
+    <>
+      <nav className="tabs" aria-label="工作的類型">
+        {TASK_TABS.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={key === sub ? "active" : ""}
+            aria-current={key === sub ? "page" : undefined}
+            onClick={() => go(`/admin/tasks/${key}`)}
+          >
+            {label}
+            {counts[key] !== null && <span className="tab-count">{counts[key]}</span>}
+          </button>
+        ))}
+      </nav>
+      <section className="admin-section">
+        <SchedulerBanner data={data} />
+        {sub === "extracts" && <ExtractTasks data={data} run={run} runNow={runNow} showRuns={showRuns} />}
+        {sub === "subscriptions" && <SubscriptionTasks data={data} run={run} runNow={runNow} showRuns={showRuns} />}
+        {sub === "alerts" && (
+          <>
+            <p className="hint">
+              使用者在檢視器的「警示」中建立；萃取更新後檢查（Live 連線每小時檢查），每位收件人以自己看得到的資料判斷。
+            </p>
+            <AlertsTable admin timezone={data.timezone} run={run} showRuns={showRuns} onCount={setAlerts} />
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+function ExtractTasks({
+  data,
+  run,
+  runNow,
+  showRuns,
+}: {
+  data: ScheduleOverview;
+  run: Run;
+  runNow: RunNow;
+  showRuns: (job: string) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<ExtractTaskItem | null>(null);
+  const [removing, setRemoving] = useState<ExtractTaskItem[] | null>(null);
+  const [changing, setChanging] = useState<{ what: TaskChange; tasks: ExtractTaskItem[] } | null>(null);
+  const tz = data.timezone;
+  const selection = useSelection(data.extract_tasks.map((t) => t.id));
+  const chosen = data.extract_tasks.filter((t) => selection.has(t.id));
+  const name = (task: ExtractTaskItem) => task.targets.join("、") || task.label;
+  const runnable = (task: ExtractTaskItem) => !task.problem || task.suspended;
+  const suspend = (tasks: ExtractTaskItem[], suspended: boolean) =>
+    void run(
+      () =>
+        forEach(
+          tasks.filter((t) => t.suspended !== suspended),
+          name,
+          (t) => scheduleApi.updateTask(t.id, { suspended }),
+        ),
+      suspended ? "已暫停" : "已繼續",
+    );
+  const actions = (tasks: ExtractTaskItem[], single: boolean): MenuItem[] => [
+    {
+      label: "立即執行",
+      disabled: !tasks.some(runnable),
+      onSelect: () => runNow(tasks.filter(runnable).map((t) => ({ job: t.job, name: name(t) }))),
+    },
+    ...(single ? [{ label: "修改…", onSelect: () => setEditing(tasks[0]) }] : []),
+    { label: "變更排程…", onSelect: () => setChanging({ what: "schedule", tasks }) },
+    { label: "變更優先順序…", onSelect: () => setChanging({ what: "priority", tasks }) },
+    { label: "變更更新類型…", onSelect: () => setChanging({ what: "refresh", tasks }) },
+    ...(!single || !tasks[0].suspended
+      ? [{ label: "暫停", disabled: tasks.every((t) => t.suspended), onSelect: () => suspend(tasks, true) }]
+      : []),
+    ...(!single || tasks[0].suspended
+      ? [{ label: "繼續", disabled: tasks.every((t) => !t.suspended), onSelect: () => suspend(tasks, false) }]
+      : []),
+    ...(single ? [{ label: "紀錄", onSelect: () => showRuns(tasks[0].job) }] : []),
+    { label: "刪除…", danger: true, onSelect: () => setRemoving(tasks) },
+  ];
+  return (
+    <>
       <div className="admin-actions">
         <button
           type="button"
@@ -537,14 +708,17 @@ export function TasksTab({
         >
           新增萃取更新
         </button>
-        <span className="hint">連續失敗 {data.suspend_after} 次的工作會暫停，並寄信給報表的擁有者。</span>
+        <SelectionActions selection={selection} unit="個" items={actions(chosen, false)} />
       </div>
+      <p className="hint">連續失敗 {data.suspend_after} 次的工作會暫停，並寄信給報表的擁有者。</p>
       <table className="admin-table">
         <thead>
           <tr>
+            <SelectAll selection={selection} />
             <th>對象</th>
             <th>排程</th>
-            <th>類型</th>
+            <th>更新類型</th>
+            <th>優先順序</th>
             <th>上次執行</th>
             <th>下次執行</th>
             <th>狀態</th>
@@ -553,10 +727,12 @@ export function TasksTab({
         </thead>
         <tbody>
           {data.extract_tasks.map((task) => (
-            <tr key={task.id} data-task={task.id}>
-              <td>{task.targets.length ? task.targets.join("、") : task.label}</td>
+            <tr key={task.id} data-task={task.id} className={selection.has(task.id) ? "selected" : ""}>
+              <SelectRow selection={selection} id={task.id} name={name(task)} />
+              <td>{name(task)}</td>
               <td>{task.schedule_name ?? task.schedule}</td>
               <td>{task.refresh === "incremental" ? "增量" : "完整"}</td>
+              <td>{task.priority ?? <span className="hint">同排程</span>}</td>
               <td>
                 <LastRun item={task.last_run} timezone={tz} />
               </td>
@@ -565,49 +741,174 @@ export function TasksTab({
                 <TaskState suspended={task.suspended} failures={task.consecutive_failures} problem={task.problem} />
               </td>
               <td className="actions">
-                <button
-                  type="button"
-                  className="link"
-                  disabled={!!task.problem && !task.suspended}
-                  onClick={() => runNow(task.job)}
-                >
-                  立即執行
-                </button>
-                <button type="button" className="link" onClick={() => setEditingTask(task)}>
-                  修改
-                </button>
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() =>
-                    void run(
-                      () => scheduleApi.updateTask(task.id, { suspended: !task.suspended }),
-                      task.suspended ? "已繼續" : "已暫停",
-                    )
-                  }
-                >
-                  {task.suspended ? "繼續" : "暫停"}
-                </button>
-                <button type="button" className="link" onClick={() => showRuns(task.job)}>
-                  紀錄
-                </button>
-                <button type="button" className="link danger-link" onClick={() => setRemovingTask(task)}>
-                  刪除
-                </button>
+                <RowMenu name={name(task)} items={actions([task], true)} />
               </td>
             </tr>
           ))}
         </tbody>
       </table>
       {data.extract_tasks.length === 0 && <p className="hint">沒有萃取更新工作。</p>}
+      {adding && <NewTaskDialog data={data} onClose={() => setAdding(false)} run={run} />}
+      {editing && <EditTaskDialog data={data} task={editing} onClose={() => setEditing(null)} run={run} />}
+      {changing && (
+        <ChangeTasksDialog
+          what={changing.what}
+          count={changing.tasks.length}
+          initial={changing.tasks[0]}
+          schedules={data.schedules.filter((s) => s.kind !== "Subscription")}
+          onClose={() => setChanging(null)}
+          onSave={(body) =>
+            run(() => forEach(changing.tasks, name, (t) => scheduleApi.updateTask(t.id, body)), "已更新萃取更新")
+          }
+        />
+      )}
+      {removing && (
+        <ConfirmDialog
+          title={removing.length === 1 ? "刪除萃取更新工作" : `刪除 ${removing.length} 個萃取更新工作`}
+          message={`刪除「${removing.map(name).join("、")}」的萃取更新工作？`}
+          onClose={() => setRemoving(null)}
+          onConfirm={() =>
+            run(
+              () => forEach(removing, name, (t) => scheduleApi.deleteTask(t.id)),
+              removing.length > 1 ? `已刪除 ${removing.length} 個萃取更新工作` : "已刪除萃取更新工作",
+            )
+          }
+        />
+      )}
+    </>
+  );
+}
 
-      <h3>訂閱</h3>
+type TaskChange = "schedule" | "priority" | "refresh";
+
+/** 「動作」選單裡一次改多個萃取更新工作的一個設定：排程、優先順序或更新類型。 */
+function ChangeTasksDialog({
+  what,
+  count,
+  initial,
+  schedules,
+  onClose,
+  onSave,
+}: {
+  what: TaskChange;
+  count: number;
+  initial: ExtractTaskItem;
+  schedules: ScheduleItem[];
+  onClose: () => void;
+  onSave: (body: Record<string, unknown>) => Promise<boolean>;
+}) {
+  const [schedule, setSchedule] = useState(initial.schedule);
+  const [priority, setPriority] = useState<number | null>(initial.priority);
+  const [refresh, setRefresh] = useState(initial.refresh);
+  const title = { schedule: "變更排程", priority: "變更優先順序", refresh: "變更更新類型" }[what];
+  const body = { schedule: { schedule }, priority: { priority }, refresh: { refresh } }[what];
+  return (
+    <Modal title={count > 1 ? `${title}（${count} 個工作）` : title} onClose={onClose}>
+      {what === "schedule" && (
+        <label className="admin-field">
+          排程
+          <select autoFocus value={schedule} onChange={(e) => setSchedule(e.target.value)}>
+            {schedules.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}（{s.description ?? "無法辨識"}）
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {what === "priority" && (
+        <label className="admin-field">
+          優先順序（1 最先，100 最後；空白時用排程的）
+          <input
+            autoFocus
+            type="number"
+            min={1}
+            max={100}
+            value={priority ?? ""}
+            onChange={(e) => setPriority(e.target.value ? Number(e.target.value) : null)}
+          />
+        </label>
+      )}
+      {what === "refresh" && (
+        <label className="admin-field">
+          更新類型
+          <select autoFocus value={refresh} onChange={(e) => setRefresh(e.target.value as "full" | "incremental")}>
+            <option value="full">完整更新</option>
+            <option value="incremental">增量更新</option>
+          </select>
+        </label>
+      )}
+      <div className="dialog-actions">
+        <button type="button" className="primary" onClick={() => void onSave(body).then((ok) => ok && onClose())}>
+          儲存
+        </button>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function SubscriptionTasks({
+  data,
+  run,
+  runNow,
+  showRuns,
+}: {
+  data: ScheduleOverview;
+  run: Run;
+  runNow: RunNow;
+  showRuns: (job: string) => void;
+}) {
+  const [editing, setEditing] = useState<SubscriptionItem | null>(null);
+  const [removing, setRemoving] = useState<SubscriptionItem[] | null>(null);
+  const [moving, setMoving] = useState<SubscriptionItem[] | null>(null);
+  const tz = data.timezone;
+  const selection = useSelection(data.subscriptions.map((s) => s.id));
+  const chosen = data.subscriptions.filter((s) => selection.has(s.id));
+  const schedules = data.schedules.filter((s) => s.kind !== "Extract");
+  const name = (sub: SubscriptionItem) => `${sub.user}：${sub.subject}`;
+  const runnable = (sub: SubscriptionItem) => !sub.problem || sub.suspended;
+  const suspend = (subs: SubscriptionItem[], suspended: boolean) =>
+    void run(
+      () =>
+        forEach(
+          subs.filter((s) => s.suspended !== suspended),
+          name,
+          (s) => scheduleApi.updateSubscription(s.id, { suspended }),
+        ),
+      suspended ? "已暫停" : "已繼續",
+    );
+  const actions = (subs: SubscriptionItem[], single: boolean): MenuItem[] => [
+    {
+      label: "立即寄送",
+      disabled: !subs.some(runnable),
+      onSelect: () => runNow(subs.filter(runnable).map((s) => ({ job: s.job, name: name(s) }))),
+    },
+    ...(single ? [{ label: "修改…", onSelect: () => setEditing(subs[0]) }] : []),
+    { label: "變更排程…", onSelect: () => setMoving(subs) },
+    ...(!single || !subs[0].suspended
+      ? [{ label: "暫停", disabled: subs.every((s) => s.suspended), onSelect: () => suspend(subs, true) }]
+      : []),
+    ...(!single || subs[0].suspended
+      ? [{ label: "繼續", disabled: subs.every((s) => !s.suspended), onSelect: () => suspend(subs, false) }]
+      : []),
+    ...(single ? [{ label: "紀錄", onSelect: () => showRuns(subs[0].job) }] : []),
+    { label: "取消訂閱…", danger: true, onSelect: () => setRemoving(subs) },
+  ];
+  return (
+    <>
+      <div className="admin-actions">
+        <SelectionActions selection={selection} unit="個" items={actions(chosen, false)} />
+      </div>
       <p className="hint">
         使用者在檢視器的「訂閱」中訂閱；連續失敗 {data.suspend_after} 次的訂閱會暫停，並寄信給訂閱者。
       </p>
       <table className="admin-table">
         <thead>
           <tr>
+            <SelectAll selection={selection} />
             <th>主旨</th>
             <th>訂閱者</th>
             <th>內容</th>
@@ -620,7 +921,8 @@ export function TasksTab({
         </thead>
         <tbody>
           {data.subscriptions.map((sub) => (
-            <tr key={sub.id} data-subscription={sub.id}>
+            <tr key={sub.id} data-subscription={sub.id} className={selection.has(sub.id) ? "selected" : ""}>
+              <SelectRow selection={selection} id={sub.id} name={name(sub)} />
               <td>{sub.subject}</td>
               <td>{sub.user}</td>
               <td>
@@ -640,75 +942,84 @@ export function TasksTab({
                 />
               </td>
               <td className="actions">
-                <button
-                  type="button"
-                  className="link"
-                  disabled={!!sub.problem && !sub.suspended}
-                  onClick={() => runNow(sub.job)}
-                >
-                  立即寄送
-                </button>
-                <button type="button" className="link" onClick={() => setEditingSub(sub)}>
-                  修改
-                </button>
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() =>
-                    void run(
-                      () => scheduleApi.updateSubscription(sub.id, { suspended: !sub.suspended }),
-                      sub.suspended ? "已繼續" : "已暫停",
-                    )
-                  }
-                >
-                  {sub.suspended ? "繼續" : "暫停"}
-                </button>
-                <button type="button" className="link" onClick={() => showRuns(sub.job)}>
-                  紀錄
-                </button>
-                <button type="button" className="link danger-link" onClick={() => setRemovingSub(sub)}>
-                  刪除
-                </button>
+                <RowMenu name={name(sub)} items={actions([sub], true)} />
               </td>
             </tr>
           ))}
         </tbody>
       </table>
       {data.subscriptions.length === 0 && <p className="hint">沒有訂閱。</p>}
-
-      <h3>資料警示</h3>
-      <p className="hint">
-        使用者在檢視器的「警示」中建立；萃取更新後檢查（Live 連線每小時檢查），每位收件人以自己看得到的資料判斷。
-      </p>
-      <AlertsTable admin timezone={tz} run={run} showRuns={showRuns} />
-
-      {adding && <NewTaskDialog data={data} onClose={() => setAdding(false)} run={run} />}
-      {editingTask && <EditTaskDialog data={data} task={editingTask} onClose={() => setEditingTask(null)} run={run} />}
-      {editingSub && (
-        <SubscriptionDialog
-          schedules={data.schedules.filter((s) => s.kind !== "Extract")}
-          subscription={editingSub}
-          onClose={() => setEditingSub(null)}
-          run={run}
-        />
+      {editing && (
+        <SubscriptionDialog schedules={schedules} subscription={editing} onClose={() => setEditing(null)} run={run} />
       )}
-      {removingTask && (
+      {moving && (
+        <Modal
+          title={moving.length > 1 ? `變更排程（${moving.length} 個訂閱）` : "變更排程"}
+          onClose={() => setMoving(null)}
+        >
+          <ScheduleChoice
+            schedules={schedules}
+            initial={moving[0].schedule}
+            onClose={() => setMoving(null)}
+            onSave={(schedule) =>
+              run(() => forEach(moving, name, (s) => scheduleApi.updateSubscription(s.id, { schedule })), "已更新訂閱")
+            }
+          />
+        </Modal>
+      )}
+      {removing && (
         <ConfirmDialog
-          title="刪除萃取更新工作"
-          message={`刪除「${removingTask.targets.join("、") || removingTask.label}」的萃取更新工作？`}
-          onClose={() => setRemovingTask(null)}
-          onConfirm={() => run(() => scheduleApi.deleteTask(removingTask.id), "已刪除萃取更新工作")}
+          title={removing.length === 1 ? "取消訂閱" : `取消 ${removing.length} 個訂閱`}
+          confirm="取消訂閱"
+          message={`取消${removing.map((s) => ` ${s.user} 的「${s.subject}」`).join("、")}這${
+            removing.length > 1 ? `${removing.length} 個` : "個"
+          }訂閱？`}
+          onClose={() => setRemoving(null)}
+          onConfirm={() =>
+            run(
+              () => forEach(removing, name, (s) => scheduleApi.unsubscribe(s.id)),
+              removing.length > 1 ? `已取消 ${removing.length} 個訂閱` : "已取消訂閱",
+            )
+          }
         />
       )}
-      {removingSub && (
-        <ConfirmDialog
-          title="刪除訂閱"
-          message={`刪除 ${removingSub.user} 的訂閱「${removingSub.subject}」？`}
-          onClose={() => setRemovingSub(null)}
-          onConfirm={() => run(() => scheduleApi.unsubscribe(removingSub.id), "已刪除訂閱")}
-        />
-      )}
-    </section>
+    </>
+  );
+}
+
+function ScheduleChoice({
+  schedules,
+  initial,
+  onClose,
+  onSave,
+}: {
+  schedules: ScheduleItem[];
+  initial: string;
+  onClose: () => void;
+  onSave: (schedule: string) => Promise<boolean>;
+}) {
+  const [schedule, setSchedule] = useState(initial);
+  return (
+    <>
+      <label className="admin-field">
+        排程
+        <select autoFocus value={schedule} onChange={(e) => setSchedule(e.target.value)}>
+          {schedules.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}（{s.description ?? "無法辨識"}）
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="dialog-actions">
+        <button type="button" className="primary" onClick={() => void onSave(schedule).then((ok) => ok && onClose())}>
+          儲存
+        </button>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </>
   );
 }
 
@@ -915,11 +1226,21 @@ export function SubscriptionDialog({
   );
 }
 
-// ------------------------------------------------------------ 執行紀錄
+// ------------------------------------------------------------ 背景工作
 
+const JOB_KINDS: [string, string][] = [
+  ["extract", "萃取更新"],
+  ["subscription", "訂閱"],
+  ["alert", "資料警示"],
+];
+
+/** 背景工作：排程器執行過的工作（萃取更新、訂閱、資料警示的檢查），可以依工作、類型與結果篩選。 */
 export function RunsTab({ data, job, setJob }: { data: ScheduleOverview; job: string; setJob: (job: string) => void }) {
   const [runs, setRuns] = useState<RunItem[] | null>(null);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [kind, setKind] = useState("");
+  const [status, setStatus] = useState("");
   const load = useCallback(() => {
     scheduleApi
       .runs(job || undefined)
@@ -928,23 +1249,67 @@ export function RunsTab({ data, job, setJob }: { data: ScheduleOverview; job: st
         setError(null);
       })
       .catch((e: Error) => setError(e.message));
+    // 警示的名稱只用來顯示：讀不到時紀錄照樣列出
+    alertApi
+      .all()
+      .then((loaded) => setAlerts(loaded.alerts))
+      .catch(() => setAlerts([]));
   }, [job]);
   useEffect(load, [load]);
   const labels = new Map<string, string>([
     ...data.extract_tasks.map((t): [string, string] => [t.job, `萃取更新：${t.targets.join("、") || t.label}`]),
     ...data.subscriptions.map((s): [string, string] => [s.job, `訂閱「${s.subject}」：${s.user}`]),
+    ...alerts.map((a): [string, string] => [
+      `alert:${a.id}`,
+      `資料警示「${a.subject || a.description}」：${a.report_name ?? a.report}`,
+    ]),
   ]);
+  const kindOf = (id: string) => id.split(":", 1)[0];
+  /** 清單上的名稱；工作已經刪除時只知道類型。 */
+  const label = (id: string) =>
+    labels.get(id) ?? `${JOB_KINDS.find(([key]) => key === kindOf(id))?.[1] ?? "工作"}（已經刪除）`;
+  const listed = (runs ?? []).filter((item) => !kind || kindOf(item.job) === kind);
+  const failed = listed.filter((item) => item.status !== "ok").length;
+  const shown = listed.filter((item) => !status || (status === "ok") === (item.status === "ok"));
   return (
     <section className="admin-section">
       <div className="admin-actions">
         <select aria-label="工作" value={job} onChange={(e) => setJob(e.target.value)}>
           <option value="">全部的工作</option>
-          {[...labels].map(([id, label]) => (
+          {job && !labels.has(job) && <option value={job}>{label(job)}</option>}
+          {[...labels].map(([id, text]) => (
             <option key={id} value={id}>
-              {label}
+              {text}
             </option>
           ))}
         </select>
+        <select aria-label="工作的類型" value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">全部的類型</option>
+          {JOB_KINDS.map(([key, text]) => (
+            <option key={key} value={key}>
+              {text}
+            </option>
+          ))}
+        </select>
+        <span className="run-filter" role="group" aria-label="結果">
+          {(
+            [
+              ["", `全部 ${listed.length}`],
+              ["ok", `成功 ${listed.length - failed}`],
+              ["failed", `失敗 ${failed}`],
+            ] as [string, string][]
+          ).map(([key, text]) => (
+            <button
+              key={key}
+              type="button"
+              className={[key === status ? "active" : "", key].filter(Boolean).join(" ")}
+              aria-pressed={key === status}
+              onClick={() => setStatus(key)}
+            >
+              {text}
+            </button>
+          ))}
+        </span>
         <button type="button" onClick={load}>
           重新整理
         </button>
@@ -963,13 +1328,11 @@ export function RunsTab({ data, job, setJob }: { data: ScheduleOverview; job: st
             </tr>
           </thead>
           <tbody>
-            {runs.map((item, index) => (
-              <tr key={index} className={item.status === "ok" ? "" : "failed-row"}>
+            {shown.map((item, index) => (
+              <tr key={index} data-run={item.job} className={item.status === "ok" ? "" : "failed-row"}>
                 <td>{when(item.started, data.timezone)}</td>
                 <td>{when(item.finished, data.timezone)}</td>
-                <td>
-                  {labels.get(item.job) ?? (item.job.startsWith("alert:") ? `資料警示 ${item.job.slice(6)}` : item.job)}
-                </td>
+                <td>{label(item.job)}</td>
                 <td>{item.trigger === "manual" ? `立即執行（${item.requested_by ?? "—"}）` : "排程"}</td>
                 <td className={item.status === "ok" ? "run-ok" : "run-failed"}>
                   {item.status === "ok" ? "成功" : "失敗"}
@@ -980,18 +1343,23 @@ export function RunsTab({ data, job, setJob }: { data: ScheduleOverview; job: st
           </tbody>
         </table>
       )}
-      {runs?.length === 0 && <p className="hint">還沒有執行紀錄。</p>}
+      {runs && shown.length === 0 && (
+        <p className="hint">{runs.length === 0 ? "還沒有執行紀錄。" : "沒有符合的紀錄。"}</p>
+      )}
+      {runs && runs.length >= 200 && <p className="hint">只列出最近的 200 筆。</p>}
     </section>
   );
 }
 
-/** 站台管理中排程相關的分頁：共用排程資料與執行紀錄的篩選。 */
+/** 站台管理中排程相關的分頁：共用排程資料與背景工作的篩選。 */
 export function ScheduleTabs({
   tab,
+  sub = "extracts",
   go,
   notify,
 }: {
   tab: "schedules" | "tasks" | "runs";
+  sub?: TaskTab;
   go: (to: string) => void;
   notify: (notice: string | null, error: string | null) => void;
 }) {
@@ -1006,6 +1374,8 @@ export function ScheduleTabs({
         return true;
       } catch (e) {
         notify(null, (e as Error).message);
+        // 一次改多個時前面幾個可能已經改了：清單照樣重新讀取
+        reload();
         return false;
       }
     },
@@ -1018,10 +1388,12 @@ export function ScheduleTabs({
     return (
       <TasksTab
         data={data}
+        sub={sub}
+        go={go}
         run={run}
         showRuns={(id) => {
           setJob(id);
-          go("/admin/runs");
+          go("/admin/status/runs");
         }}
       />
     );

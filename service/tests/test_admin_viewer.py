@@ -106,7 +106,9 @@ def test_admin_page(tmp_path: Path) -> None:
         }
 
         # 使用者：新增 dave（Explorer）
-        page.click("nav.tabs >> text=使用者")
+        nav = page.get_by_role("navigation", name="站台管理")
+        nav.get_by_role("link", name="使用者").click()
+        expect(nav.get_by_role("link", name="使用者")).to_have_attribute("aria-current", "page")
         page.click("text=新增使用者")
         dialog = page.get_by_role("dialog")
         dialog.get_by_label("使用者名稱").fill("dave")
@@ -115,22 +117,73 @@ def test_admin_page(tmp_path: Path) -> None:
         dialog.get_by_role("button", name="新增").click()
         expect(page.locator("tr[data-user='dave']")).to_contain_text("dave@example.com")
         # 不能改自己的站台角色
-        expect(page.get_by_label("amy 的站台角色")).to_be_disabled()
+        page.get_by_role("button", name="「amy」的動作").click()
+        expect(page.get_by_role("menuitem", name="站台角色…")).to_be_disabled()
+        expect(page.get_by_role("menuitem", name="移除…")).to_be_disabled()
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("menu")).to_have_count(0)
+        # 勾選多位，用「動作」一次改站台角色
+        actions = page.get_by_role("button", name="動作", exact=True)
+        expect(actions).to_be_disabled()
+        page.get_by_label("選取 dave").check()
+        page.get_by_label("選取 bob").check()
+        expect(page.locator(".selection-count")).to_have_text("已選取 2 位")
+        actions.click()
+        page.get_by_role("menuitem", name="站台角色…").click()
+        dialog = page.get_by_role("dialog", name="2 位使用者的站台角色")
+        dialog.get_by_label("站台角色").select_option("ExplorerCanPublish")
+        dialog.get_by_role("button", name="變更站台角色").click()
+        expect(page.locator(".success")).to_have_text("已更新站台角色")
+        expect(page.locator("tr[data-user='dave'] td[data-role]")).to_have_attribute(
+            "data-role", "ExplorerCanPublish"
+        )
+        roles = {u.name: u.site_role for u in SiteStore(tmp_path / "store").data().users}
+        assert (roles["dave"], roles["bob"], roles["carol"]) == (
+            "ExplorerCanPublish",
+            "ExplorerCanPublish",
+            "Creator",
+        )
+        # 群組成員資格：bob 在 Sales、dave 不在（不確定的狀態）；打勾後兩位都在
+        actions.click()
+        page.get_by_role("menuitem", name="群組成員資格…").click()
+        dialog = page.get_by_role("dialog", name="2 位使用者的群組成員資格")
+        sales_box = dialog.get_by_label("Sales", exact=True)
+        assert sales_box.evaluate("el => el.indeterminate") is True
+        sales_box.check()
+        dialog.get_by_role("button", name="儲存").click()
+        expect(page.locator(".success")).to_have_text("已更新群組成員資格")
+        groups = {u.name: u.groups for u in SiteStore(tmp_path / "store").data().users}
+        assert "Sales" in groups["dave"] and "Sales" in groups["bob"]
+        # 依站台角色篩選
+        page.get_by_label("依站台角色篩選").select_option("Creator")
+        expect(page.locator("tr[data-user]")).to_have_count(1)
+        page.get_by_label("依站台角色篩選").select_option("")
 
         # 群組：新增 Marketing，加入 bob
-        page.click("nav.tabs >> text=群組")
+        nav.get_by_role("link", name="群組").click()
         page.click("text=新增群組")
         page.get_by_role("dialog").get_by_label("名稱").fill("Marketing")
         page.get_by_role("dialog").get_by_role("button", name="確定").click()
         row = page.locator("tr[data-group='Marketing']")
         expect(row).to_contain_text("0 位")
-        row.get_by_role("button", name="成員").click()
+        row.get_by_role("button", name="「Marketing」的動作").click()
+        page.get_by_role("menuitem", name="成員…").click()
         page.get_by_role("dialog").get_by_label("bob").check()
         page.get_by_role("dialog").get_by_role("button", name="儲存").click()
         expect(row).to_contain_text("1 位")
+        # 勾選後用「動作」刪除
+        page.get_by_label("選取 Marketing").check()
+        page.get_by_role("button", name="動作", exact=True).click()
+        page.get_by_role("menuitem", name="刪除…").click()
+        page.get_by_role("dialog", name="刪除群組").get_by_role("button", name="取消").click()
+        expect(row).to_be_visible()
 
-        # 修改紀錄
-        page.click("nav.tabs >> text=修改紀錄")
+        # 站台狀態：修改紀錄
+        nav.get_by_role("link", name="站台狀態").click()
+        page.get_by_role("navigation", name="站台狀態").get_by_role(
+            "button", name="修改紀錄"
+        ).click()
+        page.wait_for_url(f"{url}/admin/status/changes")
         log = page.locator(".admin-table")
         expect(log).to_contain_text("建立 Project")
         expect(log).to_contain_text("新增使用者")
@@ -189,14 +242,16 @@ def test_admin_user_details_effective_permissions_and_usage(tmp_path: Path) -> N
         # 使用者：建立之後也可以改顯示名稱與 email；email 不像信箱時說明原因，對話框不關
         page.goto(f"{url}/admin/users")
         row = page.locator("tr[data-user='bob']")
-        row.get_by_role("button", name="編輯").click()
+        row.get_by_role("button", name="「bob」的動作").click()
+        page.get_by_role("menuitem", name="編輯…").click()
         dialog = page.get_by_role("dialog", name="編輯使用者「bob」")
         dialog.get_by_label("顯示名稱").fill("Bob Chen")
         dialog.get_by_label("email").fill("bob@mail")
         dialog.get_by_role("button", name="儲存").click()
         expect(row).to_contain_text("Bob Chen")
         expect(row).to_contain_text("bob@mail")
-        row.get_by_role("button", name="編輯").click()
+        # 顯示名稱也可以點開編輯
+        row.get_by_role("button", name="Bob Chen").click()
         expect(dialog.get_by_label("顯示名稱")).to_have_value("Bob Chen")
         dialog.get_by_label("email").fill("not an email")
         dialog.get_by_role("button", name="儲存").click()
@@ -225,10 +280,10 @@ def test_admin_user_details_effective_permissions_and_usage(tmp_path: Path) -> N
         permissions.get_by_role("button", name="取消").click()
 
         # 使用統計：每份報表的檢視次數、人數與最後檢視；展開看各 view；只看沒有人看的
-        page.get_by_role("navigation", name="站台管理").get_by_role(
-            "button", name="使用統計"
-        ).click()
-        page.wait_for_url(f"{url}/admin/usage")
+        page.get_by_role("navigation", name="站台管理").get_by_role("link", name="站台狀態").click()
+        status = page.get_by_role("navigation", name="站台狀態")
+        status.get_by_role("button", name="使用統計").click()
+        page.wait_for_url(f"{url}/admin/status/usage")
         usage = page.locator(f"tr[data-usage='{report}']")
         expect(usage.locator("td").nth(0)).to_have_text("Superstore")
         expect(usage.locator("td").nth(1)).to_have_text("2")
@@ -250,4 +305,9 @@ def test_admin_user_details_effective_permissions_and_usage(tmp_path: Path) -> N
         page.get_by_label("期間").select_option(label="最近 30 天")
         page.get_by_label("只看沒有人看的").uncheck()
         expect(usage.locator("td").nth(1)).to_have_text("2")
+        # 之前的網址照樣可以用
+        page.goto(f"{url}/admin/changes")
+        expect(status.get_by_role("button", name="修改紀錄")).to_have_attribute(
+            "aria-current", "page"
+        )
         browser.close()

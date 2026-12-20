@@ -80,12 +80,12 @@ import { SheetControls } from "./SheetControls";
 import { WorksheetView } from "./WorksheetView";
 
 // 路由：/（?project=<Project> 只看這個 Project）、/w/<報表>（開啟第一個檢視）、/w/<報表>/views（報表頁）、/w/<報表>/d/<dashboard>、/w/<報表>/s/<工作表>、/w/<報表>/story/<Story>、
-// /w/<報表>/ds/<資料源>、/w/<報表>/edit/<工作表>（桌面版的編輯器）、/admin/<分頁>（站台管理）、/subscriptions（我的訂閱）、/datasources（資料源）；?case=<篩選組合>
+// /w/<報表>/ds/<資料源>、/w/<報表>/edit/<工作表>（桌面版的編輯器）、/admin/<區域>/<分頁>（站台管理）、/subscriptions（我的訂閱）、/datasources（資料源）；?case=<篩選組合>
 // 檢視的網址參數（照 Tableau 的寫法）：?欄位=值（多個值以逗號分隔）篩選、?參數=值 設定參數；:share=<代號> 是分享連結帶的檢視狀態
 // Tableau 的網址（移轉之前的連結）：/views/<workbook>/<view>、/t/<站台>/views/…、/#/views/…、/#/site/<站台>/views/… → 換到對應的 view
 type Route =
   | { page: "home" }
-  | { page: "admin"; tab?: string }
+  | { page: "admin"; tab?: string; sub?: string }
   | { page: "subscriptions" }
   | { page: "datasources" }
   | { page: "tableau"; workbook: string; view: string | null }
@@ -102,7 +102,7 @@ type Route =
 
 function parseRoute(path: string): Route {
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
-  if (parts[0] === "admin") return { page: "admin", tab: parts[1] };
+  if (parts[0] === "admin") return { page: "admin", tab: parts[1], sub: parts[2] };
   if (parts[0] === "subscriptions") return { page: "subscriptions" };
   if (parts[0] === "datasources") return { page: "datasources" };
   // Tableau 的網址：/views/<workbook>/<view>（後面自訂檢視的部分不看）、/t/<站台>/views/…（只有一個站台，站台不看）
@@ -283,7 +283,7 @@ export function App() {
           ) : route.page === "report" ? (
             <ReportPage workbook={route.workbook} me={me} />
           ) : route.page === "admin" ? (
-            <AdminPage me={me} tab={route.tab} go={navigate} />
+            <AdminPage me={me} tab={route.tab} sub={route.sub} go={navigate} />
           ) : route.page === "subscriptions" ? (
             <MySubscriptionsPage go={navigate} />
           ) : route.page === "datasources" ? (
