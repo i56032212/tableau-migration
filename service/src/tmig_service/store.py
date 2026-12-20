@@ -19,9 +19,11 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import os
+import re
 import secrets
 import shutil
 import threading
+import unicodedata
 import zipfile
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -38,6 +40,15 @@ STORE_ENV = "TMIG_STORE"
 RECORD = "report.json"
 KEEP_UNPACKED = 2
 """解開的版本保留最近兩版：新版本發布時，正在讀前一版的請求不受影響。"""
+
+_NOT_URL_NAME = re.compile(r"[^a-z0-9]+")
+
+
+def url_name(name: str) -> str:
+    """名稱裡的英數字（小寫，中間其他的字換成一個底線）：「Superstore 銷售」是 superstore、
+    「2026 年 Q4 週報」是 2026_q4；一個英數字都沒有時是空字串。全形的英數字當作半形。"""
+    ascii_text = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    return _NOT_URL_NAME.sub("_", ascii_text.lower()).strip("_")
 
 
 class StoreError(ValueError):
@@ -189,8 +200,9 @@ class ReportStore:
         staged.package.unlink(missing_ok=True)
 
     def new_id(self, name: str, taken: Collection[str] = ()) -> str:
-        """新報表的 id（網址中的名稱）：取自報表名稱，重複時加序號；中文名稱為 report、report_2…。"""
-        base = slugify(name)[:48].strip("_") or "report"
+        """新報表的 id（網址中的名稱）：取自報表名稱，重複時加序號。名稱裡有中文字時只留其中的英數字
+        （「Superstore 銷售」是 superstore）；一個英數字都沒有的名稱是 report、report_2…。"""
+        base = (slugify(name) or url_name(name))[:48].strip("_") or "report"
         candidate, n = base, 1
         while candidate in taken or (self.reports / candidate).exists():
             n += 1

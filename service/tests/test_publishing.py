@@ -138,6 +138,29 @@ def test_publish_view_compare_restore_download(tmp_path: Path, packages: dict[st
     assert sorted(p.name for p in current.iterdir()) == ["2", "3"]
 
 
+def test_report_url_keeps_letters_and_digits_of_the_name(
+    tmp_path: Path, packages: dict[str, Path]
+) -> None:
+    """網址中的名稱只留報表名稱裡的英數字；重複時加序號，一個英數字都沒有時是 report。"""
+    amy = client_for(make_app(tmp_path), "amy")
+
+    def published(name: str) -> str:
+        response = publish(amy, packages["v1"], name=name, project="default")
+        assert response.status_code == 200, response.text
+        assert response.json()["report"]["name"] == name
+        return str(response.json()["report"]["id"])
+
+    assert published("Superstore 銷售") == "superstore"
+    assert published("Superstore 庫存") == "superstore_2"
+    assert published("2026 年 Q4 週報") == "2026_q4"
+    assert published("ＡＢＣ 報表") == "abc"
+    assert published("華北週報") == "report"
+    assert published("財務月報") == "report_2"
+    # 全是英數字的名稱與之前相同
+    assert published("Sales Report 2026") == "sales_report_2026"
+    assert amy.get("/api/workbooks/superstore_2/ir").status_code == 200
+
+
 def test_conflict_lists_both_sides(tmp_path: Path, packages: dict[str, Path]) -> None:
     app = make_app(tmp_path)
     amy, bob = client_for(app, "amy"), client_for(app, "bob")
