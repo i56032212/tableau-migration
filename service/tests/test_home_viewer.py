@@ -280,7 +280,6 @@ def test_owner_manages_report_on_report_page(tmp_path: Path) -> None:
         manage.get_by_role("button", name="權限…").click()
         permissions = page.get_by_role("dialog", name="「華北週報」的權限")
         permissions.get_by_label("新增對象").select_option(label="群組：Analysts")
-        permissions.get_by_role("button", name="新增", exact=True).click()
         permissions.get_by_label("Analysts 範本").select_option("拒絕")
         permissions.get_by_role("button", name="儲存").click()
         expect(manage.get_by_role("status")).to_have_text("已更新權限")

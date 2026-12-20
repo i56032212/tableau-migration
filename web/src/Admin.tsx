@@ -977,34 +977,62 @@ function ProjectPermissionsDialog({
   const [defaults, setDefaults] = useState(project.workbook_defaults);
   const [mode, setMode] = useState(project.content_permissions);
   const [owner, setOwner] = useState(project.owner ?? "");
+  // Tableau 的 Project 權限對話框：上面一排內容類型的分頁，每個分頁是那一類內容的權限規則
+  const [kind, setKind] = useState<"project" | "workbook">("project");
+  const kinds: ["project" | "workbook", string, number][] = [
+    ["project", "Project", rules.length],
+    ["workbook", "報表", defaults.length],
+  ];
   return (
     <Modal title={`「${project.path}」的權限`} onClose={onClose} wide>
-      <label className="admin-field">
-        擁有者
-        <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-          <option value="">（沒有）</option>
-          {site.users.map((u) => (
-            <option key={`${u.domain ?? ""}\\${u.name}`} value={u.name}>
-              {u.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="admin-field">
-        報表的權限
-        <select value={mode} onChange={(e) => setMode(e.target.value)}>
-          {site.content_permissions.map((m) => (
-            <option key={m} value={m}>
-              {CONTENT_PERMISSION_NAMES[m] ?? m}
-            </option>
-          ))}
-        </select>
-      </label>
-      <h3>Project</h3>
-      <RulesTable site={site} capabilities={site.project_capabilities} rules={rules} onChange={setRules} />
-      <h3>報表的預設權限</h3>
-      <p className="hint">新發布到這個 Project 的報表沿用這些權限；鎖定時 Project 中的報表一律依這些權限。</p>
-      <RulesTable site={site} capabilities={site.workbook_capabilities} rules={defaults} onChange={setDefaults} />
+      <div className="field-grid">
+        <label className="admin-field">
+          擁有者
+          <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+            <option value="">（沒有）</option>
+            {site.users.map((u) => (
+              <option key={`${u.domain ?? ""}\\${u.name}`} value={u.name}>
+                {u.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="admin-field">
+          報表的權限
+          <select value={mode} onChange={(e) => setMode(e.target.value)}>
+            {site.content_permissions.map((m) => (
+              <option key={m} value={m}>
+                {CONTENT_PERMISSION_NAMES[m] ?? m}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <h3 className="rules-title">權限規則</h3>
+      <nav className="tabs underline" aria-label="內容的類型">
+        {kinds.map(([key, label, count]) => (
+          <button
+            key={key}
+            type="button"
+            className={key === kind ? "active" : ""}
+            aria-current={key === kind ? "page" : undefined}
+            onClick={() => setKind(key)}
+          >
+            {label}
+            <span className="tab-count">{count}</span>
+          </button>
+        ))}
+      </nav>
+      {kind === "project" ? (
+        <RulesTable site={site} capabilities={site.project_capabilities} rules={rules} onChange={setRules} />
+      ) : (
+        <>
+          <p className="hint">
+            報表的預設權限：新發布到這個 Project 的報表沿用這些權限；鎖定時 Project 中的報表一律依這些權限。
+          </p>
+          <RulesTable site={site} capabilities={site.workbook_capabilities} rules={defaults} onChange={setDefaults} />
+        </>
+      )}
       <div className="dialog-actions">
         <button
           type="button"
@@ -1053,6 +1081,7 @@ function WorkbookPermissionsDialog({
             <RulesTable
               site={site}
               capabilities={{ Read: "檢視" }}
+              legend={false}
               rules={view.rules}
               onChange={(next) => setViews(views.map((v, i) => (i === index ? { ...v, rules: next } : v)))}
             />
@@ -1108,12 +1137,16 @@ export function PermissionsDialog({
   const [draft, setDraft] = useState(rules);
   return (
     <Modal title={title} onClose={onClose} wide>
-      {effective && <EffectivePermissions site={site} load={effective} />}
       {locked ? (
-        <p className="hint">這個 Project 鎖定權限：報表的權限要在 Project 上設定（報表的預設權限）。</p>
+        <>
+          <p className="hint">這個 Project 鎖定權限：報表的權限要在 Project 上設定（報表的預設權限）。</p>
+          {effective && <EffectivePermissions site={site} load={effective} />}
+        </>
       ) : (
         <>
+          <h3 className="rules-title">權限規則</h3>
           <RulesTable site={site} capabilities={capabilities} rules={draft} onChange={setDraft} />
+          {effective && <EffectivePermissions site={site} load={effective} />}
           <div className="dialog-actions">
             <button type="button" className="primary" onClick={() => void onSave(draft).then((ok) => ok && onClose())}>
               儲存
@@ -1277,19 +1310,28 @@ function granteeLabel(grantee: Grantee): string {
   return `使用者：${grantee.domain ? `${grantee.domain}\\${grantee.name}` : grantee.name}`;
 }
 
-/** 權限表：每列一個使用者或群組，每欄一個能力（未設定、允許、拒絕）；報表與 Project 可以套用範本。 */
+const MODE_NAMES: Record<string, string> = { Allow: "允許", Deny: "拒絕", "": "未指定" };
+/** 點一下格子：未指定 → 允許 → 拒絕 → 未指定（與 Tableau Server 的權限規則相同）。 */
+const NEXT_MODE: Record<string, string> = { "": "Allow", Allow: "Deny", Deny: "" };
+
+/**
+ * 權限規則（Tableau Server 的 permission rules）：每列一個群組或使用者，名稱後面是「…」，再來是範本與每一項能力的
+ * 格子——綠色打勾是允許、紅色的叉是拒絕、灰色是未指定，點一下切換；最下面新增群組或使用者的規則。
+ */
 function RulesTable({
   site,
   capabilities,
   rules,
   onChange,
+  legend = true,
 }: {
   site: Grantees;
   capabilities: Record<string, string>;
   rules: Rule[];
   onChange: (rules: Rule[]) => void;
+  /** 格子的圖例（一個對話框有好幾張規則表時只在第一張顯示） */
+  legend?: boolean;
 }) {
-  const [adding, setAdding] = useState("");
   const template = templatesFor(capabilities);
   // 同名的使用者在多個網域時才寫網域
   const names = new Map<string, number>();
@@ -1312,102 +1354,114 @@ function RulesTable({
     else next[capability] = value as Mode;
     update(index, { ...rules[index], capabilities: next });
   };
-  const columns = Object.keys(capabilities).length + (template ? 3 : 2);
   return (
-    <table className="admin-table permissions">
-      <thead>
-        <tr>
-          <th>對象</th>
-          {template && <th>範本</th>}
-          {Object.entries(capabilities).map(([key, label]) => (
-            <th key={key} title={key}>
-              {label}
-            </th>
-          ))}
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        {rules.map((rule, index) => (
-          <tr key={`${rule.grantee.kind}:${rule.grantee.domain ?? ""}:${rule.grantee.name}`}>
-            <td className="grantee">{granteeLabel(rule.grantee)}</td>
-            {template && (
-              <td>
-                <select
-                  aria-label={`${rule.grantee.name} 範本`}
-                  value={templateOf(rule, template.domain, template.templates)}
-                  onChange={(e) =>
-                    update(index, applyTemplate(rule, e.target.value, template.domain, template.templates))
-                  }
-                >
-                  <option value="無">無</option>
-                  {template.templates.map(([name]) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                  <option value="拒絕">拒絕</option>
-                  <option value="自訂" disabled>
-                    自訂
-                  </option>
-                </select>
-              </td>
-            )}
-            {Object.keys(capabilities).map((capability) => (
-              <td key={capability}>
-                <select
-                  aria-label={`${rule.grantee.name} ${capabilities[capability]}`}
-                  value={rule.capabilities[capability] ?? ""}
-                  onChange={(e) => set(index, capability, e.target.value)}
-                  className={
-                    rule.capabilities[capability] === "Deny" ? "deny" : rule.capabilities[capability] ? "allow" : ""
-                  }
-                >
-                  <option value="">—</option>
-                  <option value="Allow">允許</option>
-                  <option value="Deny">拒絕</option>
-                </select>
-              </td>
+    <div className="rules">
+      <table className="admin-table permissions">
+        <thead>
+          <tr>
+            <th>群組／使用者</th>
+            <th className="row-actions">動作</th>
+            {template && <th>範本</th>}
+            {Object.entries(capabilities).map(([key, label]) => (
+              <th key={key} className="capability" title={key}>
+                {label}
+              </th>
             ))}
-            <td>
-              <button
-                type="button"
-                className="link danger-link"
-                onClick={() => onChange(rules.filter((_, i) => i !== index))}
-              >
-                移除
-              </button>
-            </td>
           </tr>
-        ))}
-        <tr>
-          <td colSpan={columns} className="grantee">
-            <select aria-label="新增對象" value={adding} onChange={(e) => setAdding(e.target.value)}>
-              <option value="">新增使用者或群組…</option>
-              {choices.map((c, i) => (
-                <option key={c.label} value={String(i)}>
-                  {c.label}
-                </option>
-              ))}
-            </select>{" "}
-            <button
-              type="button"
-              disabled={!adding}
-              onClick={() => {
-                const choice = choices[Number(adding)];
-                if (choice) onChange([...rules, { grantee: choice.grantee, capabilities: {} }]);
-                setAdding("");
-              }}
+        </thead>
+        <tbody>
+          {rules.map((rule, index) => (
+            <tr
+              key={`${rule.grantee.kind}:${rule.grantee.domain ?? ""}:${rule.grantee.name}`}
+              data-grantee={rule.grantee.name}
             >
-              新增
-            </button>
-            {rules.length === 0 && (
-              <span className="hint">（沒有設定：只有管理員、擁有者與 Project Leader 可以使用）</span>
-            )}
-          </td>
-        </tr>
-      </tbody>
-    </table>
+              <td className="grantee name-cell" title={granteeLabel(rule.grantee)}>
+                <span className="name-wrap">
+                  <Badge name={rule.grantee.name} shape={rule.grantee.kind === "group" ? "square" : "circle"} />
+                  <span className="name-text">
+                    {rule.grantee.domain ? `${rule.grantee.domain}\\${rule.grantee.name}` : rule.grantee.name}
+                    <span className="hint grantee-kind">{rule.grantee.kind === "group" ? "群組" : "使用者"}</span>
+                  </span>
+                </span>
+              </td>
+              <RowActions
+                name={`${rule.grantee.name} 的規則`}
+                items={[
+                  { label: "刪除規則", danger: true, onSelect: () => onChange(rules.filter((_, i) => i !== index)) },
+                ]}
+              />
+              {template && (
+                <td>
+                  <select
+                    aria-label={`${rule.grantee.name} 範本`}
+                    value={templateOf(rule, template.domain, template.templates)}
+                    onChange={(e) =>
+                      update(index, applyTemplate(rule, e.target.value, template.domain, template.templates))
+                    }
+                  >
+                    <option value="無">無</option>
+                    {template.templates.map(([name]) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                    <option value="拒絕">拒絕</option>
+                    <option value="自訂" disabled>
+                      自訂
+                    </option>
+                  </select>
+                </td>
+              )}
+              {Object.keys(capabilities).map((capability) => {
+                const mode = rule.capabilities[capability] ?? "";
+                return (
+                  <td key={capability} className="capability">
+                    <button
+                      type="button"
+                      className={`cap ${mode === "Deny" ? "deny" : mode ? "allow" : "none"}`}
+                      aria-label={`${rule.grantee.name} ${capabilities[capability]}：${MODE_NAMES[mode]}`}
+                      title={`${capabilities[capability]}：${MODE_NAMES[mode]}（點一下切換）`}
+                      data-mode={mode}
+                      onClick={() => set(index, capability, NEXT_MODE[mode])}
+                    >
+                      {mode === "Deny" ? "✕" : mode ? "✓" : ""}
+                    </button>
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rules.length === 0 && (
+        <p className="hint">沒有規則：只有管理員、擁有者與 Project Leader 可以使用。</p>
+      )}
+      <div className="add-rule">
+        <select
+          aria-label="新增對象"
+          value=""
+          onChange={(e) => {
+            const choice = choices[Number(e.target.value)];
+            if (e.target.value !== "" && choice) onChange([...rules, { grantee: choice.grantee, capabilities: {} }]);
+          }}
+        >
+          <option value="">＋ 新增群組／使用者的規則…</option>
+          {choices.map((c, i) => (
+            <option key={c.label} value={String(i)}>
+              {c.label}
+            </option>
+          ))}
+        </select>
+        {legend && (
+          <span className="cap-legend" aria-hidden="true">
+            <span className="cap allow">✓</span>允許
+            <span className="cap deny">✕</span>拒絕
+            <span className="cap none" />
+            未指定（點格子切換）
+          </span>
+        )}
+      </div>
+    </div>
   );
 }
 

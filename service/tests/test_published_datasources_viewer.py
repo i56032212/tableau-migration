@@ -76,7 +76,6 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         page.get_by_role("menuitem", name="權限…").click()
         dialog = page.get_by_role("dialog")
         dialog.get_by_label("新增對象").select_option(label="群組：Analysts")
-        dialog.get_by_role("button", name="新增", exact=True).click()
         dialog.get_by_label("Analysts 範本").select_option("探索")
         dialog.get_by_role("button", name="儲存").click()
         expect(page.locator(".success")).to_have_text("已更新權限")

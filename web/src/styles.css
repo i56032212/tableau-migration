@@ -664,8 +664,8 @@ textarea.formula { width: 100%; font-family: ui-monospace, "Cascadia Mono", Menl
 .menu-button { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
 .menu-button:disabled { color: #a3a9b3; cursor: default; }
 .menu-button[aria-expanded="true"] { border-color: var(--accent); }
-.row-menu-button { background: none; border: 1px solid transparent; border-radius: 2px; padding: 0 8px; line-height: 20px; cursor: pointer; font-weight: 700; letter-spacing: 1px; color: #5f6670; }
-.row-menu-button:hover, .row-menu-button[aria-expanded="true"] { background: #e1e1e1; color: var(--ink); }
+.row-menu-button, .modal-body table button.row-menu-button { background: none; border: 1px solid transparent; border-radius: 2px; padding: 0 8px; line-height: 20px; cursor: pointer; font-weight: 700; letter-spacing: 1px; color: #5f6670; }
+.row-menu-button:hover, .row-menu-button[aria-expanded="true"], .modal-body table button.row-menu-button:hover, .modal-body table button.row-menu-button[aria-expanded="true"] { background: #e1e1e1; color: var(--ink); }
 .list-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 168px; padding: 4px 0; background: var(--panel); border: 1px solid #c9c9c9; border-radius: 2px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18); }
 .list-menu [role="menuitem"] { border: 0; background: none; padding: 6px 16px; text-align: left; white-space: nowrap; cursor: pointer; font-size: 13px; color: var(--ink); }
 .list-menu [role="menuitem"]:hover:not(:disabled), .list-menu [role="menuitem"]:focus-visible { background: #ebebeb; outline: none; }
@@ -708,13 +708,28 @@ textarea.formula { width: 100%; font-family: ui-monospace, "Cascadia Mono", Menl
 .admin-table td.actions > * + * { margin-left: 8px; }
 .admin-table tr.project-row td { background: #f8f8f8; }
 .modal.wide:has(.admin-table.permissions) { width: min(1280px, 100%); }
-.admin-table.permissions th { font-size: 12px; text-align: center; white-space: normal; line-height: 1.25; min-width: 52px; }
-.admin-table.permissions th:first-child { text-align: left; }
-.admin-table.permissions td { padding: 4px; text-align: center; }
-.admin-table.permissions td.grantee { text-align: left; white-space: nowrap; }
-.admin-table.permissions select { font: inherit; font-size: 12px; padding: 1px 2px; }
-.admin-table.permissions select.allow { color: #166534; background: #ecfdf3; }
-.admin-table.permissions select.deny { color: var(--error); background: #fef2f2; }
+/* 權限規則：每一項能力一格，綠色打勾是允許、紅色的叉是拒絕、灰色是未指定，點一下切換 */
+.rules { margin-bottom: 14px; }
+.rules-title { margin: 0 0 6px; font-size: 14px; }
+.admin-table.permissions { width: auto; }
+.admin-table.permissions th { font-size: 12px; white-space: normal; line-height: 1.25; }
+.admin-table.permissions th.capability { text-align: center; min-width: 44px; padding-left: 3px; padding-right: 3px; vertical-align: bottom; }
+.admin-table.permissions td { padding-top: 4px; padding-bottom: 4px; }
+.admin-table.permissions td.capability { padding-left: 3px; padding-right: 3px; text-align: center; }
+.admin-table.permissions td.grantee, .admin-table.permissions th:first-child { white-space: nowrap; min-width: 220px; }
+.admin-table.permissions .grantee-kind { margin-left: 8px; font-size: 12px; }
+.admin-table.permissions select { font: inherit; font-size: 12px; padding: 2px 4px; }
+.cap, .modal-body table button.cap { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 24px; border: 1px solid transparent; border-radius: 2px; padding: 0; font: inherit; font-size: 13px; font-weight: 700; line-height: 1; vertical-align: middle; }
+button.cap { cursor: pointer; }
+button.cap:hover, button.cap:focus-visible, .modal-body table button.cap:hover, .modal-body table button.cap:focus-visible { border-color: #6b7280; outline: none; }
+.cap.allow { background: #e3f3e6; color: #1e7b34; }
+.cap.deny { background: #fbe4e2; color: #b3261e; }
+.cap.none { background: #ececec; color: transparent; }
+.add-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 8px; }
+.add-rule select { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid #8a8a8a; border-radius: 2px; background: var(--panel); max-width: 100%; }
+.cap-legend { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.cap-legend .cap { width: 20px; height: 16px; font-size: 10px; margin-left: 10px; }
+.cap-legend .cap:first-child { margin-left: 0; }
 button.danger-link { color: var(--error); }
 .admin-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 .admin-field input, .admin-field select { font: inherit; padding: 3px 6px; }
@@ -777,7 +792,7 @@ fieldset.frequency input[type="time"] { font: inherit; padding: 2px 4px; }
 .favorite-item { display: inline-flex; align-items: baseline; gap: 2px; }
 .favorite-item button.link { color: var(--muted); padding: 0 4px; }
 /* 權限對話框裡的有效權限；站台管理的使用統計 */
-.effective { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; background: #fafbfc; }
+.effective { border: 1px solid var(--line); border-radius: 3px; padding: 8px 12px; margin: 12px 0; background: #fafbfc; }
 .effective select { font: inherit; padding: 2px 6px; max-width: 100%; }
 .effective-table { margin-top: 6px; }
 .effective-table td, .effective-table th { padding: 3px 8px; }

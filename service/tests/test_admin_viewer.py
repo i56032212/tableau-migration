@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from test_home import BOARD, demo_package
@@ -19,6 +20,9 @@ from tmig_service.auth import AuthSettings
 from tmig_service.background import running_server
 from tmig_service.site import SiteStore
 from tmig_service.store import ReportStore
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Locator
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "web" / "dist"
@@ -39,6 +43,15 @@ pytestmark = pytest.mark.skipif(
     not (DIST / "index.html").is_file() or not chromium(),
     reason="需要建置好的檢視器（web/dist）與 Playwright 的 Chromium",
 )
+
+
+def set_capability(cell: Locator, mode: str) -> None:
+    """權限的格子點一下換一個狀態（未指定 → 允許 → 拒絕 → 未指定）：點到要的狀態為止。"""
+    for _ in range(3):
+        if cell.get_attribute("data-mode") == mode:
+            return
+        cell.click()
+    assert cell.get_attribute("data-mode") == mode
 
 
 def test_admin_page(tmp_path: Path) -> None:
@@ -76,15 +89,35 @@ def test_admin_page(tmp_path: Path) -> None:
         page.locator(f"tr[data-project='{north}']").get_by_role("button", name="的動作").click()
         page.get_by_role("menuitem", name="權限…").click()
         dialog = page.get_by_role("dialog")
+        # 權限規則：最下面選一個群組就多一列；名稱前面是方形的標記，後面是「…」
         dialog.get_by_label("新增對象").first.select_option(label="群組：Sales")
-        dialog.get_by_role("button", name="新增", exact=True).first.click()
+        rule = dialog.locator("table.permissions").first.locator("tr[data-grantee='Sales']")
+        expect(rule.locator(".tb-badge.square")).to_be_visible()
+        assert rule.locator("td").nth(1).get_attribute("class") == "row-actions"
         dialog.get_by_label("Sales 範本").first.select_option("發布")
-        expect(dialog.get_by_label("Sales 檢視").first).to_have_value("Allow")
-        dialog.get_by_label("Sales Project Leader").select_option("Deny")
-        # 報表的預設權限：套用「探索」範本後拒絕下載完整資料，範本顯示為自訂
-        defaults = dialog.locator("table.permissions").nth(1)
+        # 每一項能力是一格：允許是綠色的勾、拒絕是紅色的叉、未指定是灰色；點一下換一個狀態
+        view = dialog.get_by_label("Sales 檢視").first
+        expect(view).to_have_attribute("data-mode", "Allow")
+        expect(view).to_have_text("✓")
+        leader = dialog.get_by_label("Sales Project Leader")
+        expect(leader).to_have_attribute("data-mode", "")
+        leader.click()
+        expect(leader).to_have_attribute("data-mode", "Allow")
+        leader.click()
+        expect(leader).to_have_attribute("data-mode", "Deny")
+        expect(leader).to_have_text("✕")
+        leader.click()
+        expect(leader).to_have_attribute("data-mode", "")
+        set_capability(leader, "Deny")
+        # 報表的預設權限在「報表」分頁：套用「探索」範本後拒絕下載完整資料，範本顯示為自訂
+        kinds = dialog.get_by_role("navigation", name="內容的類型")
+        expect(kinds.get_by_role("button", name="Project")).to_have_attribute(
+            "aria-current", "page"
+        )
+        kinds.get_by_role("button", name="報表").click()
+        defaults = dialog.locator("table.permissions")
         defaults.get_by_label("Sales 範本").select_option("探索")
-        defaults.get_by_label("Sales 下載完整資料").select_option("Deny")
+        set_capability(defaults.get_by_label("Sales 下載完整資料"), "Deny")
         expect(defaults.get_by_label("Sales 範本")).to_have_value("自訂")
         dialog.get_by_role("button", name="儲存").click()
         expect(page.locator(".success")).to_have_text("已更新權限")
