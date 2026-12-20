@@ -1064,14 +1064,15 @@ svg.shape-swatch path { fill: #5f6b7a; }
 .sort-button b { font: 700 8px/14px var(--tableau-font); letter-spacing: 0; }
 /* 標題的圖示：滑到那個標題上才放上去，一放上去就看得見 */
 .sort-button[data-hover] { opacity: 1; box-shadow: 0 0 0 1px var(--line); background: #fff; }
-/* 欄位標籤的選單：接在排序圖示的後面 */
-.sort-menu-button { position: absolute; z-index: 5; width: 12px; height: 14px; padding: 0; border: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); color: #555; font-size: 11px; line-height: 14px; text-align: center; cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+/* 欄位標籤的選單：接在排序圖示的後面。與排序圖示一樣不用轉場：關掉動畫的工作表上不該有任何東西在動
+   （轉場也算在 document.getAnimations() 裡） */
+.sort-menu-button { position: absolute; z-index: 5; width: 12px; height: 14px; padding: 0; border: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); color: #555; font-size: 11px; line-height: 14px; text-align: center; cursor: pointer; opacity: 0; }
 .chart:hover .sort-menu-button, .sort-menu-button:focus-visible, .sort-menu-button[aria-expanded="true"] { opacity: 1; }
 .sort-menu-button:hover, .sort-menu-button[aria-expanded="true"] { color: var(--ink); background: #eef2f7; }
 @media (hover: none) { .sort-menu-button { opacity: 1; } }
 .sort-menu { min-width: 140px; }
 /* 圖例上的醒目提示按鈕（Tableau 圖例上方的螢光筆）：筆是一條斜的短線，雙向時底下多一條線 */
-.legend-mode-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 14px; margin-left: 4px; padding: 0; border: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); color: var(--muted); cursor: pointer; vertical-align: middle; opacity: 0; transition: opacity 0.12s; }
+.legend-mode-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 14px; margin-left: 4px; padding: 0; border: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); color: var(--muted); cursor: pointer; vertical-align: middle; opacity: 0; }
 .chart > .legend-mode-button, .chart .frozen-host > .legend-mode-button, .frozen > .legend-mode-button, .frozen-controls > .legend-mode-button { position: absolute; z-index: 5; margin-left: 0; }
 .legend-mode-button i { display: block; width: 9px; height: 4px; border-radius: 1px; background: currentColor; transform: rotate(-45deg); }
 .legend-mode-button[aria-pressed="true"] { color: var(--accent); background: #e7effa; }
