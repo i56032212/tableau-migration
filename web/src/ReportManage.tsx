@@ -6,9 +6,9 @@ import { type ExtractTaskItem, type ScheduleItem, type SchedulerStatus, schedule
 import { Modal } from "./Server";
 
 /**
- * 報表頁的「管理」（Tableau 內容的動作選單）：報表的擁有者、Project 的負責人與站台管理員在這裡改名、移動、
- * 換擁有者、設權限、刪除，以及替這份報表排萃取更新。能做哪些由伺服器決定（GET /api/reports/<報表>/manage）；
- * 什麼都不能做的人看不到這一區。
+ * 報表頁的管理（Tableau 內容的動作）：報表的擁有者、Project 的負責人與站台管理員在這裡改名、移動、換擁有者、
+ * 設權限、刪除，以及替這份報表排萃取更新。能做哪些由伺服器決定（GET /api/reports/<報表>/manage）；什麼都不能做的
+ * 人看不到。報表頁把它分成兩處：標題下面的一排按鈕（`actions`），與「萃取更新」分頁的內容（`extracts`）。
  */
 interface Manage {
   can: { rename: boolean; move: boolean; owner: boolean; permissions: boolean; delete: boolean };
@@ -55,22 +55,37 @@ const manageApi = {
 
 type Dialog = "rename" | "move" | "owner" | "permissions" | "delete" | "task" | { removeTask: ExtractTaskItem };
 
-export function ReportManage({
+export function useReportManage({
   report,
+  enabled,
   onChanged,
   onDeleted,
 }: {
   report: string;
+  /** 發布到報表庫的報表、有登入的人才問伺服器能做什麼 */
+  enabled: boolean;
   /** 改名、移動、換擁有者之後：報表頁重新讀取 */
   onChanged: () => void;
   onDeleted: () => void;
-}) {
+}): {
+  /** 標題下面的按鈕、訊息與對話框；什麼都不能做時為 null */
+  actions: React.ReactNode;
+  /** 「萃取更新」分頁的內容；這份報表不能排萃取更新時為 null */
+  extracts: React.ReactNode;
+  /** 已經排的萃取更新數 */
+  extractCount: number;
+} {
   const [info, setInfo] = useState<Manage | null>(null);
   const [extracts, setExtracts] = useState<Extracts | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(() => {
+    if (!enabled) {
+      setInfo(null);
+      setExtracts(null);
+      return;
+    }
     manageApi
       .get(report)
       .then(setInfo)
@@ -80,7 +95,7 @@ export function ReportManage({
       .extracts(report)
       .then(setExtracts)
       .catch(() => setExtracts(null));
-  }, [report]);
+  }, [report, enabled]);
   useEffect(reload, [reload]);
   /** 執行一個修改：成功後重新讀取，失敗時把原因顯示在對話框上面。 */
   const run = async (work: () => Promise<unknown>, done: string, after?: () => void): Promise<boolean> => {
@@ -105,11 +120,85 @@ export function ReportManage({
   const can = info?.can;
   const manageable = !!can && Object.values(can).some(Boolean);
   const schedulable = !!extracts && extracts.extract;
-  if (!manageable && !schedulable) return null;
   const name = info?.name ?? report;
-  return (
+  const extractsPart = schedulable && extracts && (
+    <div className="manage-extracts" role="group" aria-label="萃取更新">
+      {!extracts.scheduler.running && (
+        <p className="hint">排程器沒有在執行：排程與「立即執行」要等站台管理員啟動排程器之後才會執行。</p>
+      )}
+      {extracts.tasks.length === 0 ? (
+        <p className="hint">這份報表還沒有排萃取更新。</p>
+      ) : (
+        <table className="admin-table">
+          <thead>
+            <tr>
+              <th>排程</th>
+              <th>更新方式</th>
+              <th>下次執行</th>
+              <th>上次執行</th>
+              <th>狀態</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {extracts.tasks.map((task) => (
+              <tr key={task.id} data-task={task.id}>
+                <td>{task.schedule_name ?? task.schedule}</td>
+                <td>{task.refresh === "incremental" ? "增量" : "完整"}</td>
+                <td>{when(task.next_run, extracts.timezone)}</td>
+                <td>
+                  {task.last_run ? (
+                    <span title={task.last_run.detail} className={task.last_run.status === "ok" ? "run-ok" : "run-failed"}>
+                      {task.last_run.status === "ok" ? "成功" : "失敗"} {when(task.last_run.finished, extracts.timezone)}
+                    </span>
+                  ) : (
+                    <span className="hint">—</span>
+                  )}
+                </td>
+                <td>
+                  {task.suspended ? (
+                    <span className="warn-text">
+                      暫停{task.consecutive_failures > 0 ? `（連續失敗 ${task.consecutive_failures} 次）` : ""}
+                    </span>
+                  ) : task.problem ? (
+                    <span className="error">{task.problem}</span>
+                  ) : (
+                    "正常"
+                  )}
+                </td>
+                <td className="actions">
+                  <button type="button" onClick={() => void run(() => scheduleApi.run(task.job), "已排入立即執行")}>
+                    立即執行
+                  </button>
+                  {task.suspended && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void run(() => scheduleApi.updateTask(task.id, { suspended: false }), "已繼續排程")
+                      }
+                    >
+                      繼續
+                    </button>
+                  )}
+                  <button type="button" onClick={() => setDialog({ removeTask: task })}>
+                    移除
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="manage-actions">
+        <button type="button" disabled={extracts.schedules.length === 0} onClick={() => setDialog("task")}>
+          新增萃取更新…
+        </button>
+        {extracts.schedules.length === 0 && <span className="hint">站台管理員還沒有建立萃取更新用的排程。</span>}
+      </div>
+    </div>
+  );
+  const actions = (manageable || schedulable) && (
     <section className="report-manage" aria-label="管理">
-      <h2>管理</h2>
       {notice && (
         <p className="manage-notice" role="status">
           {notice}
@@ -147,92 +236,6 @@ export function ReportManage({
               刪除…
             </button>
           )}
-        </div>
-      )}
-      {schedulable && extracts && (
-        <div className="manage-extracts" role="group" aria-label="萃取更新">
-          <h3>萃取更新</h3>
-          {!extracts.scheduler.running && (
-            <p className="hint">排程器沒有在執行：排程與「立即執行」要等站台管理員啟動排程器之後才會執行。</p>
-          )}
-          {extracts.tasks.length === 0 ? (
-            <p className="hint">這份報表還沒有排萃取更新。</p>
-          ) : (
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>排程</th>
-                  <th>更新方式</th>
-                  <th>下次執行</th>
-                  <th>上次執行</th>
-                  <th>狀態</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {extracts.tasks.map((task) => (
-                  <tr key={task.id} data-task={task.id}>
-                    <td>{task.schedule_name ?? task.schedule}</td>
-                    <td>{task.refresh === "incremental" ? "增量" : "完整"}</td>
-                    <td>{when(task.next_run, extracts.timezone)}</td>
-                    <td>
-                      {task.last_run ? (
-                        <span
-                          title={task.last_run.detail}
-                          className={task.last_run.status === "ok" ? "run-ok" : "run-failed"}
-                        >
-                          {task.last_run.status === "ok" ? "成功" : "失敗"}{" "}
-                          {when(task.last_run.finished, extracts.timezone)}
-                        </span>
-                      ) : (
-                        <span className="hint">—</span>
-                      )}
-                    </td>
-                    <td>
-                      {task.suspended ? (
-                        <span className="warn-text">
-                          暫停{task.consecutive_failures > 0 ? `（連續失敗 ${task.consecutive_failures} 次）` : ""}
-                        </span>
-                      ) : task.problem ? (
-                        <span className="error">{task.problem}</span>
-                      ) : (
-                        "正常"
-                      )}
-                    </td>
-                    <td className="actions">
-                      <button
-                        type="button"
-                        onClick={() => void run(() => scheduleApi.run(task.job), "已排入立即執行")}
-                      >
-                        立即執行
-                      </button>
-                      {task.suspended && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void run(() => scheduleApi.updateTask(task.id, { suspended: false }), "已繼續排程")
-                          }
-                        >
-                          繼續
-                        </button>
-                      )}
-                      <button type="button" onClick={() => setDialog({ removeTask: task })}>
-                        移除
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <div className="manage-actions">
-            <button type="button" disabled={extracts.schedules.length === 0} onClick={() => setDialog("task")}>
-              新增萃取更新…
-            </button>
-            {extracts.schedules.length === 0 && (
-              <span className="hint">站台管理員還沒有建立萃取更新用的排程。</span>
-            )}
-          </div>
         </div>
       )}
 
@@ -309,6 +312,11 @@ export function ReportManage({
       )}
     </section>
   );
+  return {
+    actions: actions || null,
+    extracts: extractsPart || null,
+    extractCount: extracts?.tasks.length ?? 0,
+  };
 }
 
 /** 從清單中選一個（移到哪個 Project、交給哪個使用者）。 */

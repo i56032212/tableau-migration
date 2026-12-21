@@ -89,7 +89,7 @@ def test_schedules_and_subscriptions(tmp_path: Path) -> None:
         expect(page.get_by_role("button", name="新增排程")).to_be_disabled()
         expect(page.locator(".admin-section")).to_contain_text("到「設定」設定之後才能新增排程")
         # 設定：排程的時區、同時執行的上限與排程器的狀態
-        nav = page.get_by_role("navigation", name="站台管理")
+        nav = page.get_by_role("navigation", name="站台導覽")
         nav.get_by_role("link", name="設定").click()
         page.wait_for_url(f"{url}/admin/settings")
         expect(page.get_by_role("heading", level=1)).to_have_text("設定")
@@ -269,7 +269,9 @@ def test_schedules_and_subscriptions(tmp_path: Path) -> None:
 
         # 我的訂閱：改主旨、暫停、取消訂閱
         page.goto(f"{url}/")
-        page.click("text=我的訂閱（1）")
+        page.get_by_role("button", name="我的內容").click()
+        page.get_by_role("menuitem", name="我的訂閱（1）").click()
+        page.wait_for_url(f"{url}/subscriptions")
         row = page.locator("tr[data-subscription]")
         expect(row).to_contain_text("每週銷售")
         expect(row).to_contain_text("圖片與 PDF")

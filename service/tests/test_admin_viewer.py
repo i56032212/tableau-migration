@@ -71,7 +71,11 @@ def test_admin_page(tmp_path: Path) -> None:
         page.goto(f"{url}/")
         with page.expect_navigation():
             page.select_option("select[aria-label='切換使用者']", "amy")
-        page.click("text=站台管理")
+        # 站台管理員：導覽列的分隔線下面有管理的區域
+        page.get_by_role("navigation", name="站台導覽").get_by_role(
+            "link", name="內容與權限"
+        ).click()
+        page.wait_for_url(f"{url}/admin/content")
         page.wait_for_selector("tr[data-project='p-sales']")
         expect(page.locator("tr[data-workbook='w-legacy']")).to_contain_text("舊報表")
 
@@ -139,7 +143,7 @@ def test_admin_page(tmp_path: Path) -> None:
         }
 
         # 使用者：新增 dave（Explorer）
-        nav = page.get_by_role("navigation", name="站台管理")
+        nav = page.get_by_role("navigation", name="站台導覽")
         nav.get_by_role("link", name="使用者").click()
         expect(nav.get_by_role("link", name="使用者")).to_have_attribute("aria-current", "page")
         page.click("text=新增使用者")
@@ -285,18 +289,22 @@ def test_admin_page(tmp_path: Path) -> None:
         page.reload()
         page.get_by_role("button", name="展開導覽列").click()
         assert nav.bounding_box()["width"] > 150  # type: ignore[index]
-        # 上方的搜尋框：到首頁搜尋報表
+        # 上方的搜尋框：到探索頁搜尋報表
         page.get_by_role("search").get_by_label("搜尋報表").fill("舊")
         page.keyboard.press("Enter")
-        page.wait_for_url(f"{url}/?q=%E8%88%8A")
+        page.wait_for_url(f"{url}/explore?q=%E8%88%8A")
         expect(page.get_by_label("搜尋報表")).to_have_value("舊")
+        # （權限檔裡的「舊報表」沒有發布到這台伺服器，所以找不到）
+        expect(page.locator(".search-summary")).to_contain_text("搜尋「舊」")
 
-        # 不是管理員：首頁沒有站台管理，網址直接打開也看不到
+        # 不是管理員：導覽列沒有管理的區域，網址直接打開也看不到
         page.goto(f"{url}/")
         with page.expect_navigation():
             page.select_option(".userbar select", "bob")
-        page.wait_for_selector("text=Tableau 移轉檢視器")
-        assert page.locator("text=站台管理").count() == 0
+        expect(page.get_by_role("heading", level=1)).to_have_text("首頁")
+        expect(nav.get_by_role("link", name="首頁")).to_be_visible()
+        expect(nav.get_by_role("link", name="使用者")).to_have_count(0)
+        expect(nav.get_by_role("link", name="內容與權限")).to_have_count(0)
         page.goto(f"{url}/admin")
         page.wait_for_selector("text=站台管理只有站台管理員可以使用")
         browser.close()
@@ -382,7 +390,7 @@ def test_admin_user_details_effective_permissions_and_usage(tmp_path: Path) -> N
         permissions.get_by_role("button", name="取消").click()
 
         # 使用統計：每份報表的檢視次數、人數與最後檢視；展開看各 view；只看沒有人看的
-        nav = page.get_by_role("navigation", name="站台管理")
+        nav = page.get_by_role("navigation", name="站台導覽")
         nav.get_by_role("link", name="站台狀態").click()
         page.locator(".analyses").get_by_role("link", name="檢視的流量").click()
         page.wait_for_url(f"{url}/admin/status/usage")

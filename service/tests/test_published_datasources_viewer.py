@@ -85,8 +85,10 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         assert analysts.capabilities == {"Read": "Allow", "Connect": "Allow", "ExportXml": "Allow"}
 
         # 資料源頁面：用到它的報表
-        page.goto(f"{url}/")
-        page.click("text=資料源（1）")
+        page.goto(f"{url}/explore")
+        page.get_by_label("內容類型").select_option(label="所有資料源（1）")
+        page.wait_for_url(f"{url}/datasources")
+        expect(page.get_by_role("heading", level=1)).to_contain_text("資料源")
         listed = page.locator(f"tr[data-datasource='{record.id}']")
         expect(listed).to_contain_text("萃取（oracle）")
         expect(listed.get_by_role("link", name="report")).to_be_visible()
@@ -99,7 +101,7 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         page.get_by_label("排程的時區").fill("Asia/Taipei")
         page.get_by_role("button", name="儲存").click()
         expect(page.locator(".success")).to_have_text("已設定時區")
-        nav = page.get_by_role("navigation", name="站台管理")
+        nav = page.get_by_role("navigation", name="站台導覽")
         nav.get_by_role("link", name="排程").click()
         page.get_by_role("button", name="新增排程").click()
         page.get_by_role("dialog").get_by_label("名稱").fill("每天")

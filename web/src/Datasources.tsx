@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, request, UNAUTHORIZED_EVENT } from "./api";
 import { ConfirmDialog } from "./dialogs";
+import { Link } from "./nav";
 import { formatTime, Modal } from "./Server";
 
 // 伺服器上的 Published Data Source（tmig_service.datasource_api）：清單、發布、詳細資料與下載
@@ -227,7 +228,7 @@ function DetailDialog({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 /** 資料源頁面：看得到的 Published Data Source、用到它的報表；可以發布與下載。 */
-export function DatasourcesPage({ go }: { go: (to: string) => void }) {
+export function DatasourcesPage() {
   const [items, setItems] = useState<DatasourceItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -249,19 +250,14 @@ export function DatasourcesPage({ go }: { go: (to: string) => void }) {
   }, []);
   const publishable = projects.filter((p) => p.can_publish);
   return (
-    <main className="home admin">
-      <div className="home-header">
-        <h1>資料源</h1>
-        <a
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
-            go("/");
-          }}
-        >
-          回到報表
-        </a>
-      </div>
+    <>
+      <nav className="admin-crumb" aria-label="導覽路徑">
+        <Link to="/explore">探索</Link>
+      </nav>
+      <h1>
+        資料源
+        {items && <span className="admin-count">{items.length}</span>}
+      </h1>
       {error && <p className="error">{error}</p>}
       {notice && <p className="success">{notice}</p>}
       <section className="admin-section standalone">
@@ -303,15 +299,7 @@ export function DatasourcesPage({ go }: { go: (to: string) => void }) {
                     {item.used_by.map((r, i) => (
                       <span key={r.id}>
                         {i > 0 && "、"}
-                        <a
-                          href={`/w/${encodeURIComponent(r.id)}`}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            go(`/w/${encodeURIComponent(r.id)}`);
-                          }}
-                        >
-                          {r.name}
-                        </a>
+                        <Link to={`/w/${encodeURIComponent(r.id)}/views`}>{r.name}</Link>
                       </span>
                     ))}
                     {item.used_by.length === 0 && <span className="hint">—</span>}
@@ -366,6 +354,6 @@ export function DatasourcesPage({ go }: { go: (to: string) => void }) {
           }
         />
       )}
-    </main>
+    </>
   );
 }

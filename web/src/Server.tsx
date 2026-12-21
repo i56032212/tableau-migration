@@ -865,19 +865,8 @@ function VersionsDialog({
 
 // ---------------------------------------------------------------- 伺服器：桌面版的登入
 
-export function DesktopTokensButton() {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button type="button" className="link" onClick={() => setOpen(true)}>
-        桌面版的登入
-      </button>
-      {open && <DesktopTokensDialog onClose={() => setOpen(false)} />}
-    </>
-  );
-}
-
-function DesktopTokensDialog({ onClose }: { onClose: () => void }) {
+/** 自己的桌面版登入（可以撤銷）；從外框右上角的選單開啟（Shell.tsx）。 */
+export function DesktopTokensDialog({ onClose }: { onClose: () => void }) {
   const [tokens, setTokens] = useState<DesktopToken[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {

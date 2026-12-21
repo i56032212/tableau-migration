@@ -190,7 +190,8 @@ def test_publish_from_desktop_and_versions_on_server(
 
         # 伺服器的檢視器：桌面版的登入，可以撤銷
         viewer.goto(f"{server}/")
-        viewer.get_by_role("button", name="桌面版的登入").click()
+        viewer.get_by_role("button", name="我的內容").click()
+        viewer.get_by_role("menuitem", name="桌面版的登入…").click()
         tokens = viewer.get_by_role("dialog", name="桌面版的登入")
         expect(tokens.get_by_role("button", name="撤銷")).to_have_count(1)
         browser.close()

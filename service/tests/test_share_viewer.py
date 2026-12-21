@@ -161,7 +161,7 @@ def test_tableau_links_open_the_view(tmp_path: Path) -> None:
         expect(page.get_by_role("heading", name="找不到這個連結對應的報表")).to_be_visible()
         expect(page.locator("main")).to_contain_text("找不到 Tableau 的 workbook「NoSuchWorkbook」")
         page.get_by_role("link", name="回到報表清單").click()
-        page.wait_for_url(f"{url}/")
+        page.wait_for_url(f"{url}/explore")
         browser.close()
 
 

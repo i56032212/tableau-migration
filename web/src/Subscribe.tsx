@@ -231,7 +231,7 @@ function SubscribeDialog({
 }
 
 /** 我的訂閱：修改主旨、排程與格式，暫停、繼續或取消訂閱。 */
-export function MySubscriptionsPage({ go }: { go: (to: string) => void }) {
+export function MySubscriptionsPage() {
   const [data, setData] = useState<{
     timezone: string | null;
     schedules: ScheduleItem[];
@@ -264,19 +264,8 @@ export function MySubscriptionsPage({ go }: { go: (to: string) => void }) {
     [reload],
   );
   return (
-    <main className="home admin">
-      <div className="home-header">
-        <h1>我的訂閱</h1>
-        <a
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
-            go("/");
-          }}
-        >
-          回到報表
-        </a>
-      </div>
+    <>
+      <h1>我的訂閱</h1>
       {error && <p className="error">{error}</p>}
       {notice && <p className="success">{notice}</p>}
       {!data && !error && <p>載入中…</p>}
@@ -373,6 +362,6 @@ export function MySubscriptionsPage({ go }: { go: (to: string) => void }) {
           onConfirm={() => run(() => scheduleApi.unsubscribe(removing.id), "已取消訂閱")}
         />
       )}
-    </main>
+    </>
   );
 }

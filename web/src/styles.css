@@ -697,7 +697,9 @@ textarea.formula { width: 100%; font-family: ui-monospace, "Cascadia Mono", Menl
   .admin-nav hr, .admin-nav .nav-collapse, .admin-nav .nav-brand { display: none; }
   .admin-shell.collapsed .admin-nav { width: auto; }
   .admin-shell.collapsed .admin-nav .nav-label { display: inline; }
-  .admin-topbar { padding: 0 12px; }
+  .admin-topbar { padding: 0 12px; gap: 10px; }
+  .admin-topbar .userbar { white-space: nowrap; }
+  .topbar-search { flex: 1; width: auto; min-width: 80px; }
   .admin-main { padding: 12px; }
   .filter-layout { flex-direction: column-reverse; }
   .filter-panel { width: auto; align-self: stretch; margin: 0 0 10px; }
@@ -776,21 +778,9 @@ fieldset.frequency input[type="time"] { font: inherit; padding: 2px 4px; }
 .data-dialog-tools .tabs { border-bottom: none; }
 .data-preview { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px; }
 .data-preview table.list th { position: sticky; top: 0; background: var(--panel); }
-.home-search { margin: 12px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.home-sort { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
-.home-sort select { font: inherit; padding: 3px 6px; }
-/* 依 Project 瀏覽：目前的位置（全部報表 / Sales / 華北）與下一層的 Project */
-.home-projects { margin: 12px 0; }
-.project-trail { font-size: 14px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
-.project-trail .sep { color: var(--muted); margin: 0 6px 0 2px; }
-.project-folders { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.project-folder { display: inline-flex; align-items: baseline; gap: 2px; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; font-size: 14px; text-decoration: none; }
-.project-folder:hover { border-color: var(--accent); }
+.home-search { margin: 12px 0; }
 .wb-name a { color: inherit; text-decoration: none; }
 .wb-name a:hover { color: var(--accent); text-decoration: underline; }
-.wb-meta { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 12px; color: var(--muted); margin: -2px 0 8px; }
-.favorite-item { display: inline-flex; align-items: baseline; gap: 2px; }
-.favorite-item button.link { color: var(--muted); padding: 0 4px; }
 /* 權限對話框裡的有效權限；站台管理的使用統計 */
 .effective { border: 1px solid var(--line); border-radius: 3px; padding: 8px 12px; margin: 12px 0; background: #fafbfc; }
 .effective select { font: inherit; padding: 2px 6px; max-width: 100%; }
@@ -799,7 +789,6 @@ fieldset.frequency input[type="time"] { font: inherit; padding: 2px 4px; }
 .usage-table tr.usage-idle td { color: var(--muted); }
 .usage-table tr.usage-view td { background: #fafbfc; padding-left: 24px; font-size: 12px; }
 /* 報表頁 */
-.report-manage h3 { font-size: 13px; margin: 16px 0 6px; }
 .manage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .manage-actions button, .manage-extracts table button { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; cursor: pointer; font: inherit; font-size: 13px; }
 .manage-actions button:disabled { color: var(--muted); cursor: default; }
@@ -808,19 +797,52 @@ fieldset.frequency input[type="time"] { font: inherit; padding: 2px 4px; }
 /* 修改失敗的原因：對話框還開著，訊息浮在對話框上面 */
 .manage-alert { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 950; max-width: min(640px, 90vw); background: var(--panel); border: 1px solid var(--error); border-radius: 6px; padding: 8px 14px; box-shadow: 0 4px 16px rgb(0 0 0 / 20%); }
 .manage-extracts { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px 8px; margin-top: 12px; }
-.report-title { display: flex; align-items: center; gap: 12px; margin: 16px 0 8px; }
-.report-title h1 { margin: 0; }
-.report-title button.favorite { border: 1px solid var(--line); background: var(--panel); border-radius: 4px; padding: 3px 10px; cursor: pointer; }
-.report-title button.favorite.on { color: #b7791f; border-color: #e3c27a; }
-.report-page h2 { font-size: 15px; margin: 20px 0 8px; }
-.report-views { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
-.report-views li { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
-.report-views li .muted { font-size: 12px; }
 .toolbar a.wb { color: inherit; text-decoration: none; }
 .toolbar a.wb:hover { color: var(--accent); text-decoration: underline; }
+/* 首頁、探索與報表頁（共用外框裡的頁面；版面照 Tableau Server） */
+.admin-crumb { display: flex; flex-wrap: wrap; align-items: baseline; }
+.admin-crumb .sep { margin: 0 6px; color: var(--muted); }
+.admin-main h2 { font-size: 16px; font-weight: 400; margin: 0 0 10px; display: flex; align-items: baseline; gap: 12px; }
+.home-section { margin: 22px 0 0; }
+.home-section h2 .see-all { font-size: 13px; }
+.content-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.content-card { display: flex; align-items: center; gap: 4px; background: var(--panel); border: 1px solid var(--tb-rule); border-radius: 3px; padding: 0 6px 0 0; min-width: 0; }
+.content-card:hover { border-color: #b3b3b3; box-shadow: 0 1px 4px rgb(0 0 0 / 8%); }
+.content-card .card-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px 6px 10px 12px; color: inherit; text-decoration: none; }
+.content-card .card-icon { flex: none; width: 34px; height: 34px; border-radius: 3px; background: #eef2f6; color: #5b6f85; display: inline-flex; align-items: center; justify-content: center; }
+.content-card .card-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.content-card .card-name { font-size: 14px; color: var(--tb-link); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.content-card .card-link:hover .card-name { text-decoration: underline; }
+.content-card .card-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.star { flex: none; border: none; background: none; padding: 2px 4px; font-size: 16px; line-height: 1; color: #9aa0a6; cursor: pointer; border-radius: 3px; }
+button.star:hover { color: #6b7280; background: rgb(0 0 0 / 5%); }
+button.star.on, button.star.on:hover { color: #c98a00; }
+.admin-table th.star-cell, .admin-table td.star-cell { width: 30px; padding-right: 0; }
+/* 窄的螢幕：清單自己左右捲，不把整頁撐寬 */
+.table-scroll { overflow-x: auto; }
+.explore-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.explore-head h1 { margin: 0; }
+.explore-head .content-type { font: inherit; font-size: 14px; padding: 4px 8px; border: 1px solid #c9c9c9; border-radius: 2px; background: var(--panel); }
+.explore-tools { justify-content: flex-end; }
+.search-summary { margin: 10px 0; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
+.content-title { display: flex; align-items: center; gap: 10px; }
+.content-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 3px; background: #eef2f6; color: #5b6f85; }
+.content-icon.large { width: 44px; height: 44px; }
+.content-icon.large .tb-icon { width: 24px; height: 24px; }
+.content-head { display: flex; align-items: flex-start; gap: 14px; margin: 6px 0 12px; }
+.report-title { display: flex; align-items: center; gap: 8px; }
+.report-title h1 { margin: 0; }
+.report-title button.star { font-size: 20px; }
+.content-meta { display: flex; flex-wrap: wrap; gap: 2px 24px; margin: 6px 0 0; font-size: 13px; }
+.content-meta div { display: flex; gap: 6px; }
+.content-meta dt { color: var(--muted); }
+.content-meta dd { margin: 0; }
+.content-version { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.report-page .report-manage { margin: 0 0 6px; }
+.report-page .manage-extracts { background: none; border: none; border-radius: 0; padding: 0; margin-top: 0; overflow-x: auto; }
+.topbar-user .user-menu { border: none; background: none; padding: 0; cursor: pointer; border-radius: 50%; display: inline-flex; }
+.topbar-user .user-menu:hover, .topbar-user .user-menu[aria-expanded="true"] { box-shadow: 0 0 0 2px #c9d3df; }
 .home-search input { font: inherit; padding: 5px 8px; width: min(420px, 100%); }
-.home-shortcuts { margin: 12px 0; }
-.home-shortcuts h2 { font-size: 14px; color: var(--muted); margin: 0 0 6px; }
 
 /* 資料源分頁的編輯（桌面版）：連線的檔案、邏輯資料表與關聯、欄位與資料 */
 .ds-editor { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; }

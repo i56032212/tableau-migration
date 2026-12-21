@@ -70,11 +70,15 @@ def test_viewer_tools(tmp_path: Path) -> None:
         with page.expect_navigation():
             page.select_option("select[aria-label='切換使用者']", "carol")
 
-        # 搜尋：只列出名稱符合的 view
+        # 搜尋（按 Enter 到探索頁）：列出名稱符合的檢視
         page.get_by_label("搜尋報表").fill("monthly")
-        expect(page.locator(".workbooks li .wb-links a")).to_have_text(["Monthly Profit"])
+        page.keyboard.press("Enter")
+        page.wait_for_url(f"{url}/explore?q=monthly")
+        expect(page.locator(".explore-table tbody .name-cell a")).to_have_text(["Monthly Profit"])
         page.get_by_label("搜尋報表").fill("沒有這個")
-        expect(page.locator("text=找不到「沒有這個」")).to_be_visible()
+        expect(page.locator(".search-summary")).to_contain_text(
+            "搜尋「沒有這個」：找不到符合的報表或檢視"
+        )
         page.get_by_label("搜尋報表").fill("")
 
         page.goto(f"{url}/w/superstore_demo/d/{BOARD}")
@@ -158,11 +162,16 @@ def test_viewer_tools(tmp_path: Path) -> None:
         expect(page.get_by_role("button", name="★ 我的最愛")).to_be_visible()
 
         page.goto(f"{url}/")
+        # 首頁的卡片：檢視的名稱，下面是它的報表
         favorites = page.get_by_role("region", name="我的最愛")
-        expect(favorites).to_contain_text("superstore_demo／銷售總覽")
-        expect(page.get_by_role("region", name="最近檢視")).to_contain_text(
-            "superstore_demo／銷售總覽"
-        )
+        expect(favorites.locator(".card-name")).to_have_text("銷售總覽")
+        expect(favorites.locator(".card-sub")).to_have_text("superstore_demo")
+        recents = page.get_by_role("region", name="最近檢視")
+        expect(recents.locator(".card-name")).to_have_text("銷售總覽")
+        expect(recents.locator(".card-sub")).to_have_text("superstore_demo")
+        expect(
+            favorites.get_by_role("button", name="從我的最愛移除「superstore_demo／銷售總覽」")
+        ).to_be_visible()
         favorites.get_by_role("link").click()
         page.wait_for_function(loaded)
 
@@ -240,8 +249,8 @@ def test_published_name_local_time_and_saved_view_name(tmp_path: Path) -> None:
             )
             assert published.ok, published.text()
             ids[name] = published.json()["report"]["id"]
-        page.goto(f"{url}/")
-        names = page.locator(".workbooks .wb-name")
+        page.goto(f"{url}/explore?type=workbooks")
+        names = page.locator(".explore-table tbody .name-cell a")
         # 清單依名稱排序（繁體中文的排序：中文依筆畫在前，英數字在後）
         expect(names).to_have_text(["季度銷售", "華北週報", "superstore_demo"])
         page.get_by_label("搜尋報表").fill("華北")
@@ -254,8 +263,12 @@ def test_published_name_local_time_and_saved_view_name(tmp_path: Path) -> None:
         page.get_by_role("button", name="☆ 我的最愛").click()
         expect(page.get_by_role("button", name="★ 我的最愛")).to_be_visible()
         page.goto(f"{url}/")
-        expect(page.get_by_role("region", name="我的最愛")).to_contain_text("季度銷售／銷售總覽")
-        expect(page.get_by_role("region", name="最近檢視")).to_contain_text("季度銷售／銷售總覽")
+        expect(page.get_by_role("region", name="我的最愛").locator(".card-sub")).to_have_text(
+            "季度銷售"
+        )
+        expect(page.get_by_role("region", name="最近檢視").locator(".card-sub")).to_have_text(
+            "季度銷售"
+        )
 
         # carol（可以留言、可以存自訂檢視）
         with page.expect_navigation():

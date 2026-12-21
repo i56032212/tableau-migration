@@ -161,6 +161,7 @@ export type IconName =
   | "filter"
   | "project"
   | "workbook"
+  | "view"
   | "datasource"
   | "mail"
   | "bell"
@@ -226,6 +227,12 @@ const ICONS: Record<IconName, React.ReactNode> = {
     <>
       <rect x="2.6" y="2" width="10.8" height="12" rx="1" />
       <path d="M5.4 11.2V8.4M8 11.2V5.4M10.6 11.2V7.2" />
+    </>
+  ),
+  view: (
+    <>
+      <rect x="2" y="2.6" width="12" height="10.8" rx="1" />
+      <path d="M4.4 10.6 7 7.4l2 1.8 2.6-3.6" />
     </>
   ),
   datasource: (

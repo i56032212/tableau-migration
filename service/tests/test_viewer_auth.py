@@ -139,7 +139,7 @@ def test_viewer_with_permissions(fixtures: Path) -> None:
         page.goto(f"{url}/")
         with page.expect_navigation():
             page.select_option("select[aria-label='切換使用者']", "alice")
-        page.wait_for_selector(".workbooks li")
+        page.wait_for_selector(".content-card")
         page.goto(f"{url}/w/secure/d/{board.id}")
         page.wait_for_function(
             "document.querySelectorAll('.worksheet[data-loading=\"false\"]').length === 4"

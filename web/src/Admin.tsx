@@ -21,7 +21,7 @@ import { ScheduleTabs, TASK_TABS, type TaskTab } from "./AdminSchedules";
 import { datasourceApi, type DatasourceItem, PublishDatasourceDialog } from "./Datasources";
 import { ChecklistDialog, ConfirmDialog, PromptDialog } from "./dialogs";
 import { formatTime, Modal } from "./Server";
-import { UserBar } from "./Session";
+import { ADMIN_NAV } from "./Shell";
 import type { Me } from "./types";
 
 // 站台管理：Project、報表、使用者、群組與權限（tmig_service.admin）
@@ -245,18 +245,8 @@ const ACTION_NAMES: Record<string, string> = {
 
 type Tab = "content" | "users" | "groups" | "schedules" | "jobs" | "tasks" | "status" | "settings";
 type StatusTab = "usage" | "changes";
-/** 左邊的導覽列（分組、順序與名稱照 Tableau Server 2021.2：上面是內容，下面是管理的區域）。 */
-const NAV_CONTENT: [Tab, string, IconName][] = [["content", "探索", "explore"]];
-const NAV_ADMIN: [Tab, string, IconName][] = [
-  ["users", "使用者", "users"],
-  ["groups", "群組", "groups"],
-  ["schedules", "排程", "schedules"],
-  ["jobs", "作業", "jobs"],
-  ["tasks", "工作", "tasks"],
-  ["status", "站台狀態", "status"],
-  ["settings", "設定", "settings"],
-];
-const NAV = [...NAV_CONTENT, ...NAV_ADMIN];
+/** 管理的區域（導覽列在共用的外框 Shell.tsx）。 */
+const NAV = ADMIN_NAV as [Tab, string, IconName][];
 const TITLES: Partial<Record<Tab, string>> = { users: "站台使用者" };
 /** 站台狀態頁列出的分析（Tableau Server 的管理檢視）：名稱、說明與連到哪裡。 */
 const ANALYSES: { name: string; about: string; to: string }[] = [
@@ -266,7 +256,11 @@ const ANALYSES: { name: string; about: string; to: string }[] = [
   { name: "修改紀錄", about: "誰在什麼時候改了站台的使用者、群組、權限、排程與內容。", to: "/admin/status/changes" },
 ];
 const STATUS_TITLES: Record<StatusTab, string> = { usage: "檢視的流量", changes: "修改紀錄" };
-const NAV_COLLAPSED = "tmig.admin.nav.collapsed";
+
+/** 導覽列上目前的項目（網址的區域，含之前的網址）。 */
+export function adminActive(tab?: string, sub?: string): string {
+  return adminRoute(tab, sub).tab;
+}
 
 /** 網址 → 區域與分頁。之前的網址（/admin/runs、/admin/status/runs、/admin/usage、/admin/changes）照樣可以用。 */
 function adminRoute(tab?: string, sub?: string): { tab: Tab; sub?: string } {
@@ -292,8 +286,6 @@ export function AdminPage({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [scheduleCount, setScheduleCount] = useState<number | null>(null);
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(NAV_COLLAPSED) === "1");
-  const [search, setSearch] = useState("");
   const route = adminRoute(tab, sub);
   const current = route.tab;
   const reload = useCallback((keepError = false) => {
@@ -334,10 +326,10 @@ export function AdminPage({
   }, [current, route.sub]);
   if (!me.user?.admin) {
     return (
-      <main className="home">
+      <>
         <h1>站台管理</h1>
         <p className="error">站台管理只有站台管理員可以使用。</p>
-      </main>
+      </>
     );
   }
   const link = (to: string) => (e: React.MouseEvent) => {
@@ -345,23 +337,6 @@ export function AdminPage({
     e.preventDefault();
     go(to);
   };
-  const toggleNav = () => {
-    localStorage.setItem(NAV_COLLAPSED, collapsed ? "0" : "1");
-    setCollapsed(!collapsed);
-  };
-  const entry = (key: Tab, label: string, icon: IconName) => (
-    <a
-      key={key}
-      href={`/admin/${key}`}
-      className={key === current ? "active" : ""}
-      aria-current={key === current ? "page" : undefined}
-      title={collapsed ? label : undefined}
-      onClick={link(`/admin/${key}`)}
-    >
-      <Icon name={icon} />
-      <span className="nav-label">{label}</span>
-    </a>
-  );
   const status = current === "status" ? (route.sub as StatusTab | undefined) : undefined;
   const title = status ? STATUS_TITLES[status] : (TITLES[current] ?? NAV.find(([key]) => key === current)?.[1]);
   const count =
@@ -375,53 +350,7 @@ export function AdminPage({
   const scheduleTab =
     current === "schedules" || current === "tasks" || current === "jobs" || current === "settings" ? current : null;
   return (
-    <div className={`admin-shell${collapsed ? " collapsed" : ""}`}>
-      <nav className="admin-nav" aria-label="站台管理">
-        <button
-          type="button"
-          className="nav-collapse"
-          aria-label={collapsed ? "展開導覽列" : "收合導覽列"}
-          title={collapsed ? "展開導覽列" : "收合導覽列"}
-          onClick={toggleNav}
-        >
-          {collapsed ? "›" : "‹"}
-        </button>
-        <div className="nav-brand" aria-hidden="true">
-          <span className="nav-mark" />
-        </div>
-        <a href="/" title={collapsed ? "首頁" : undefined} onClick={link("/")}>
-          <Icon name="home" />
-          <span className="nav-label">首頁</span>
-        </a>
-        {NAV_CONTENT.map(([key, label, icon]) => entry(key, label, icon))}
-        <hr />
-        {NAV_ADMIN.map(([key, label, icon]) => entry(key, label, icon))}
-      </nav>
-      <div className="admin-body">
-        <header className="admin-topbar">
-          <form
-            className="topbar-search"
-            role="search"
-            onSubmit={(e) => {
-              e.preventDefault();
-              go(search.trim() ? `/?q=${encodeURIComponent(search.trim())}` : "/");
-            }}
-          >
-            <Icon name="search" />
-            <input
-              type="search"
-              aria-label="搜尋報表"
-              placeholder="搜尋"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </form>
-          <span className="topbar-user">
-            <Badge name={me.user.full_name || me.user.username} />
-            <UserBar me={me} />
-          </span>
-        </header>
-        <main className="admin admin-main">
+    <>
           {status && (
             <p className="admin-crumb">
               <a href="/admin/status" onClick={link("/admin/status")}>
@@ -484,9 +413,7 @@ export function AdminPage({
           )}
           {status === "usage" && <UsageTab />}
           {status === "changes" && <ChangesTab />}
-        </main>
-      </div>
-    </div>
+    </>
   );
 }
 
