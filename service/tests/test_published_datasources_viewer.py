@@ -56,8 +56,9 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         with page.expect_navigation():
             page.select_option("select[aria-label='切換使用者']", "amy")
 
-        # 站台管理：發布資料源
+        # 探索：清單上面的「新增」發布資料源（之前的 /admin 換到探索）
         page.goto(f"{url}/admin")
+        page.wait_for_url(f"{url}/explore")
         page.get_by_role("button", name="新增", exact=True).click()
         page.get_by_role("menuitem", name="發布資料源…").click()
         dialog = page.get_by_role("dialog", name="發布資料源")
@@ -66,15 +67,23 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         dialog.get_by_label("資料源名稱").fill("訂單")
         dialog.get_by_role("button", name="發布").click()
         expect(page.locator(".success")).to_contain_text("已發布資料源「訂單」第 1 版")
-        row = page.locator("tr[data-datasource]")
-        expect(row).to_contain_text("訂單")
         (record,) = DatasourceStore(tmp_path / "store").records()
         assert (record.name, record.project, record.owner) == ("訂單", "default", "amy")
 
-        # 權限：Analysts 套用「探索」範本
-        row.get_by_role("button", name="「訂單」的動作").click()
+        # 資料源頁面（探索的「所有資料源」）
+        page.get_by_label("內容類型").select_option(label="所有資料源（1）")
+        page.wait_for_url(f"{url}/datasources")
+        expect(page.get_by_role("heading", level=1)).to_contain_text("資料源")
+        listed = page.locator(f"tr[data-datasource='{record.id}']")
+        expect(listed).to_contain_text("訂單")
+
+        # 每一列名稱後面的「…」選單。權限：Analysts 套用「探索」範本
+        listed.get_by_role("button", name="「訂單」的動作").click()
+        expect(page.get_by_role("menuitem")).to_have_text(
+            ["下載", "重新命名／移動／擁有者…", "權限…", "刪除…"]
+        )
         page.get_by_role("menuitem", name="權限…").click()
-        dialog = page.get_by_role("dialog")
+        dialog = page.get_by_role("dialog", name="資料源「訂單」的權限")
         dialog.get_by_label("新增對象").select_option(label="群組：Analysts")
         dialog.get_by_label("Analysts 範本").select_option("探索")
         dialog.get_by_role("button", name="儲存").click()
@@ -84,15 +93,10 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         analysts = next(r for r in updated.rules if r.grantee.name == "Analysts")
         assert analysts.capabilities == {"Read": "Allow", "Connect": "Allow", "ExportXml": "Allow"}
 
-        # 資料源頁面：用到它的報表
-        page.goto(f"{url}/explore")
-        page.get_by_label("內容類型").select_option(label="所有資料源（1）")
-        page.wait_for_url(f"{url}/datasources")
-        expect(page.get_by_role("heading", level=1)).to_contain_text("資料源")
-        listed = page.locator(f"tr[data-datasource='{record.id}']")
+        # 用到它的報表
         expect(listed).to_contain_text("萃取（oracle）")
         expect(listed.get_by_role("link", name="report")).to_be_visible()
-        listed.get_by_role("button", name="訂單").click()
+        listed.get_by_role("button", name="訂單", exact=True).click()
         expect(page.get_by_role("dialog")).to_contain_text("Profit Ratio")
         page.keyboard.press("Escape")
 

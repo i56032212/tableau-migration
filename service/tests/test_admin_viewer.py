@@ -1,4 +1,4 @@
-"""站台管理的端到端：管理員在畫面上新增 Project、設定權限、新增使用者與群組，看修改紀錄；
+"""站台管理的端到端：管理員在探索的清單上新增 Project、設定權限，在站台管理新增使用者與群組、看修改紀錄；
 不是管理員的人看不到站台管理。
 
 需要建置好的檢視器（web/dist）與 Playwright 的 Chromium；缺少時略過。
@@ -71,26 +71,48 @@ def test_admin_page(tmp_path: Path) -> None:
         page.goto(f"{url}/")
         with page.expect_navigation():
             page.select_option("select[aria-label='切換使用者']", "amy")
-        # 站台管理員：導覽列的分隔線下面有管理的區域
-        page.get_by_role("navigation", name="站台導覽").get_by_role(
-            "link", name="內容與權限"
-        ).click()
-        page.wait_for_url(f"{url}/admin/content")
-        page.wait_for_selector("tr[data-project='p-sales']")
-        expect(page.locator("tr[data-workbook='w-legacy']")).to_contain_text("舊報表")
+        # 站台管理員：導覽列的分隔線下面有管理的區域。內容（Project、報表）在探索的清單上管理，
+        # 之前的「內容與權限」頁面（/admin、/admin/content）換到探索
+        nav = page.get_by_role("navigation", name="站台導覽")
+        expect(nav.get_by_role("link", name="使用者")).to_be_visible()
+        expect(nav.get_by_role("link", name="內容與權限")).to_have_count(0)
+        page.goto(f"{url}/admin/content")
+        page.wait_for_url(f"{url}/explore")
+        # 管理員看得到每一個 Project（裡面還沒有報表的也是）
+        names = page.locator(".explore-table tbody .name-cell a")
+        expect(names).to_have_text(["預設", "Sales"])
+        names.filter(has_text="Sales").click()
+        page.wait_for_url(f"{url}/explore?project=p-sales")
+        # Tableau 匯入、還沒發布到這裡的 workbook 列在它的 Project 裡：只能先設權限，不能勾選
+        legacy = page.locator("tr[data-workbook='w-legacy']")
+        expect(legacy).to_contain_text("舊報表")
+        expect(legacy).to_contain_text("還沒發布")
+        expect(legacy.get_by_role("link")).to_have_count(0)
+        expect(legacy.get_by_role("checkbox")).to_have_count(0)
+        legacy.get_by_role("button", name="「舊報表」的動作").click()
+        expect(page.get_by_role("menuitem")).to_have_text(["權限…"])
+        page.get_by_role("menuitem", name="權限…").click()
+        dialog = page.get_by_role("dialog", name="「舊報表」的權限")
+        expect(dialog.locator("tr[data-grantee='Sales']")).to_be_visible()
+        dialog.get_by_role("button", name="取消").click()
 
-        # 在 Sales 底下新增 Project（每一列的操作在名稱後面的「…」選單裡）
-        page.locator("tr[data-project='p-sales']").get_by_role("button", name="的動作").click()
-        page.get_by_role("menuitem", name="新增子 Project…").click()
-        dialog = page.get_by_role("dialog")
+        # 在 Sales 底下新增 Project（清單上面的「新增」）
+        page.get_by_role("button", name="新增", exact=True).click()
+        page.get_by_role("menuitem", name="Project…").click()
+        dialog = page.get_by_role("dialog", name="在「Sales」中新增 Project")
         dialog.get_by_label("名稱").fill("華北")
         dialog.get_by_role("button", name="確定").click()
-        expect(page.locator("tr.project-row", has_text="華北")).to_be_visible()
-        north = page.locator("tr.project-row", has_text="華北").get_attribute("data-project")
+        expect(page.get_by_role("status")).to_have_text("已新增 Project「華北」")
+        created = page.locator("tr[data-kind='project']", has_text="華北")
+        expect(created).to_be_visible()
+        north = created.get_attribute("data-project")
         assert north is not None
 
-        # Project 的權限：Sales 群組可以發布
-        page.locator(f"tr[data-project='{north}']").get_by_role("button", name="的動作").click()
+        # Project 的權限（每一列名稱後面的「…」選單）：Sales 群組可以發布
+        created.get_by_role("button", name="「華北」的動作").click()
+        expect(page.get_by_role("menuitem")).to_have_text(
+            ["重新命名…", "移動…", "權限…", "變更擁有者…", "刪除…"]
+        )
         page.get_by_role("menuitem", name="權限…").click()
         dialog = page.get_by_role("dialog")
         # 權限規則：最下面選一個群組就多一列；名稱前面是方形的標記，後面是「…」
@@ -143,7 +165,6 @@ def test_admin_page(tmp_path: Path) -> None:
         }
 
         # 使用者：新增 dave（Explorer）
-        nav = page.get_by_role("navigation", name="站台導覽")
         nav.get_by_role("link", name="使用者").click()
         expect(nav.get_by_role("link", name="使用者")).to_have_attribute("aria-current", "page")
         page.click("text=新增使用者")
@@ -304,9 +325,14 @@ def test_admin_page(tmp_path: Path) -> None:
         expect(page.get_by_role("heading", level=1)).to_have_text("首頁")
         expect(nav.get_by_role("link", name="首頁")).to_be_visible()
         expect(nav.get_by_role("link", name="使用者")).to_have_count(0)
-        expect(nav.get_by_role("link", name="內容與權限")).to_have_count(0)
-        page.goto(f"{url}/admin")
+        page.goto(f"{url}/admin/users")
         page.wait_for_selector("text=站台管理只有站台管理員可以使用")
+        # 探索：沒有「新增」、勾選與「…」（bob 是檢視者，什麼都不能管理）
+        page.goto(f"{url}/explore")
+        expect(page.get_by_role("heading", level=1)).to_have_text("探索")
+        expect(page.get_by_role("button", name="新增", exact=True)).to_have_count(0)
+        expect(page.get_by_role("checkbox")).to_have_count(0)
+        expect(page.get_by_role("button", name="的動作")).to_have_count(0)
         browser.close()
 
 
@@ -372,8 +398,10 @@ def test_admin_user_details_effective_permissions_and_usage(tmp_path: Path) -> N
         expect(row).not_to_contain_text("bob@mail")
 
         # 有效權限：在報表的權限對話框裡選一位使用者，看每一項能力的結果與原因
-        page.goto(f"{url}/admin/content")
-        page.locator(f"tr[data-report='{report}']").get_by_role("button", name="的動作").click()
+        page.goto(f"{url}/explore?type=workbooks")
+        page.locator(f"tr[data-report='{report}']").get_by_role(
+            "button", name="「Superstore」的動作"
+        ).click()
         page.get_by_role("menuitem", name="權限…").click()
         permissions = page.get_by_role("dialog", name="「Superstore」的權限")
         effective = permissions.get_by_role("group", name="有效權限")

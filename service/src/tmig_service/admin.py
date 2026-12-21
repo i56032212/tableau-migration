@@ -7,6 +7,8 @@
 - ``PATCH  /api/admin/reports/{id}``：報表庫的報表改名、移到其他 Project、換擁有者、設定權限
 - ``DELETE /api/admin/reports/{id}``：刪除報表（含每一版；移到報表庫的 trash/，可以由管理員救回）
 - ``PATCH  /api/admin/workbooks/{id}``：Tableau 匯入的 workbook（移轉的報表）的擁有者、Project 與權限
+- ``GET    /api/reports/{id}/manage``：登入者對一份報表能做的事，與做這些事要用的清單
+- ``GET    /api/manage/reports``：登入者對報表庫裡每一份報表能做的事（探索的清單每一列的動作選單）
 - ``GET    /api/admin/changes``：修改紀錄
 
 站台管理員（站台角色為 SiteAdministrator*、ServerAdministrator）可以使用全部；報表的擁有者、所在 Project
@@ -45,6 +47,8 @@ from tmig_service.site import (
 from tmig_service.store import ReportRecord, ReportStore
 
 NAME_LIMIT = 255
+ACTIONS = ("rename", "move", "owner", "permissions", "delete")
+"""報表的管理動作（報表頁與探索清單的動作選單）。"""
 CAPABILITY = re.compile(r"^[A-Za-z]{1,64}$")
 _EMAIL_PART = r"[^@\s<>()\[\],;:\\\"]+"
 EMAIL = re.compile(rf"{_EMAIL_PART}@(?!\.)(?:{_EMAIL_PART})(?<!\.)")
@@ -656,28 +660,61 @@ def admin_router(
             return True
         return may(user, record, "Move") and rights.publish(user, project_id).allowed
 
+    def actions(user: Identity, record: ReportRecord, movable: bool) -> dict[str, bool]:
+        """登入者對一份報表能做的事（movable：有可以移去的 Project）。"""
+        return {
+            "rename": manages(user, record),
+            "move": movable,
+            "owner": manages(user, record),
+            "permissions": may(user, record, "ChangePermissions"),
+            "delete": may(user, record, "Delete"),
+        }
+
+    @router.get("/api/manage/reports")
+    def manage_reports(request: Request) -> dict[str, dict[str, bool]]:
+        """探索的清單（Tableau 內容清單每一列的動作選單與多選的「動作」）：登入者對報表庫裡每一份報表能做的事。
+        只列至少能做一件的報表；做這些事要用的清單（可以移去的 Project、站台的使用者與群組）在開啟動作時由
+        ``GET /api/reports/{id}/manage`` 取得。"""
+        user = current_user(request)
+        if user is None:
+            return {}
+        projects = [p.id for p in site.data().projects]
+        publishable: dict[str, bool] = {}
+
+        def target(project_id: str) -> bool:
+            """能不能發布到這個 Project（同一次請求只算一次）。"""
+            if project_id not in publishable:
+                publishable[project_id] = rights.publish(user, project_id).allowed
+            return publishable[project_id]
+
+        result: dict[str, dict[str, bool]] = {}
+        for record in store.records():
+            others = [p for p in projects if p != record.project]
+            if is_admin(user):
+                movable = bool(others)
+            else:
+                movable = may(user, record, "Move") and any(target(p) for p in others)
+            can = actions(user, record, movable)
+            if any(can.values()):
+                result[record.id] = can
+        return result
+
     @router.get("/api/reports/{report_id}/manage")
     def manage_report(report_id: str, request: Request) -> dict[str, Any]:
-        """報表頁的「管理」（Tableau 內容的動作選單）：登入者對這份報表能做的事，以及做這些事要用的清單
+        """報表的動作選單（探索的清單與報表頁的「…」）：登入者對這份報表能做的事，以及做這些事要用的清單
         （可以移去的 Project、站台的使用者與群組）。什麼都不能做的人只拿到全部是 False 的 can。"""
         user = current_user(request)
         record = store.get(report_id)
         if record is None:
             raise HTTPException(404, f"找不到報表「{report_id}」")
-        can = dict.fromkeys(("rename", "move", "owner", "permissions", "delete"), False)
+        can = dict.fromkeys(ACTIONS, False)
         if user is None:
             return {"can": can}
         data = site.data()
         targets = [
             p for p in data.projects if p.id != record.project and can_move(user, record, p.id)
         ]
-        can = {
-            "rename": manages(user, record),
-            "move": bool(targets),
-            "owner": manages(user, record),
-            "permissions": may(user, record, "ChangePermissions"),
-            "delete": may(user, record, "Delete"),
-        }
+        can = actions(user, record, bool(targets))
         if not any(can.values()):
             return {"can": can}
         result: dict[str, Any] = {"can": can, **report_json(data, record)}

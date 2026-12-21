@@ -183,6 +183,13 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   站台管理原本的「探索」改叫「內容與權限」（`/admin/content`）；路徑與連結的共用函式搬到 `web/src/nav.tsx`。桌面版
   不用這個外框（起始頁還在 `App.tsx` 的 `Home`，拿掉了伺服器才有的部分）。沒有縮圖、格狀的檢視、清單上的勾選與
   「…」，檢視器還是自己的工具列；只在瀏覽器（Chromium）裡看過，**桌面版的視窗裡沒有驗證、安裝檔沒有重建**。
+  內容的管理併進探索（2026-12-21，先看了說明文件「Manage Web Content」的畫面）：探索的清單每一列名稱後面的「…」選單、
+  勾選之後的「動作」（移動、權限、變更擁有者、刪除）、清單上面的「新增」（Project、發布資料源），報表頁與 Project 頁
+  標題旁邊的「…」（報表頁原本那一排按鈕拿掉了；報表多了下載與版本紀錄），都由 `web/src/ContentManage.tsx` 的
+  `useContentManage` 提供；能做什麼由伺服器決定（`GET /api/manage/reports`），什麼都不能做的人看不到。站台管理的
+  「內容與權限」頁面拿掉（`/admin`、`/admin/content` 換到探索），站台管理員在探索看得到每一個 Project；資料源的管理
+  搬到資料源頁面每一列的「…」。**Project 還是只有站台管理員能管理**（Tableau 的 Project 擁有者與 Project Leader 可以；
+  在 backlog）。只在瀏覽器（Chromium）裡看過，桌面版的視窗裡沒有驗證、安裝檔沒有重建。
   報表的網址代號（2026-12-21 使用者決定）：只留名稱裡的英數字（`tmig_service.store.new_id`、`url_name`；「Superstore 銷售」
   是 `/w/superstore`，一個英數字都沒有的名稱是 `report`、`report_2`…），只影響之後發布的，已經發布的不變。
   完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、

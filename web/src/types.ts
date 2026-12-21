@@ -647,13 +647,14 @@ export interface WorkbookSummary {
   } | null;
 }
 
-/** 首頁依 Project 瀏覽：看得到的報表所在的 Project 與它們的上層。 */
+/** 探索依 Project 瀏覽：看得到的報表所在的 Project 與它們的上層（站台管理員是全部的 Project）。 */
 export interface ProjectInfo {
   id: string;
   name: string;
   parent: string | null;
   /** 完整的名稱，例如「Sales / 華北」 */
   path: string;
+  owner?: string | null;
 }
 
 export interface CaseInfo {

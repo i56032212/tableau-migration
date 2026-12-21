@@ -10,6 +10,8 @@ export interface MenuItem {
   disabled?: boolean;
   /** 刪除、移除這一類：用警示的顏色，並排在分隔線下面 */
   danger?: boolean;
+  /** 上面畫分隔線（Tableau 的動作選單分成幾組） */
+  divided?: boolean;
   title?: string;
 }
 
@@ -115,7 +117,10 @@ export function MenuButton({
               key={item.label}
               type="button"
               role="menuitem"
-              className={[item.danger ? "danger" : "", item.danger && !items[index - 1]?.danger ? "divided" : ""]
+              className={[
+                item.danger ? "danger" : "",
+                index > 0 && (item.divided || (item.danger && !items[index - 1]?.danger)) ? "divided" : "",
+              ]
                 .filter(Boolean)
                 .join(" ")}
               disabled={item.disabled}

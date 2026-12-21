@@ -1,9 +1,22 @@
-import { useEffect, useMemo, useState } from "react";
-import { Icon, type IconName, type Sorting, SortHeader } from "./adminList";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Icon,
+  type IconName,
+  MenuButton,
+  RowActions,
+  RowMenu,
+  SelectAll,
+  SelectionActions,
+  SelectRow,
+  type Sorting,
+  SortHeader,
+  useSelection,
+} from "./adminList";
 import { api, errorText } from "./api";
+import { type Target, useContentManage } from "./ContentManage";
 import { datasourceApi } from "./Datasources";
 import { explorePath, Link, navigate, projectTrail, redirect, reportPath, usePageTitle, viewPath } from "./nav";
-import { useReportManage } from "./ReportManage";
+import { useReportExtracts } from "./ReportManage";
 import { formatTime } from "./Server";
 import type { DatasourceSummary, Me, ProjectInfo, WorkbookSummary } from "./types";
 import { type FavoriteItem, type RecentItem, type ViewerAccess, viewerApi } from "./viewerApi";
@@ -11,7 +24,7 @@ import { type FavoriteItem, type RecentItem, type ViewerAccess, viewerApi } from
 /**
  * 伺服器上檢視者看到的頁面（版面照 Tableau Server）：首頁（我的最愛、最近檢視）、探索（依內容類型或一層一層的
  * Project 瀏覽）、報表頁（Tableau 的 workbook 頁：檢視、資料源、萃取更新的分頁）。都放在共用的外框（Shell.tsx）裡；
- * 桌面版的起始頁在 App.tsx。
+ * 桌面版的起始頁在 App.tsx。內容的管理（每一列的「…」、選取之後的「動作」、「新增」）在 ContentManage.tsx。
  */
 
 type ViewKind = "dashboard" | "story" | "worksheet";
@@ -239,9 +252,11 @@ type ContentType = "projects" | "workbooks" | "views";
 
 interface Row {
   key: string;
-  kind: "project" | "workbook" | ViewKind;
+  /** tableau：Tableau 匯入、還沒發布到這裡的 workbook（只有站台管理員在 Project 的頁面看得到，用來設權限） */
+  kind: "project" | "workbook" | "tableau" | ViewKind;
   name: string;
-  to: string;
+  /** 連到哪裡；還沒發布的 workbook 沒有地方可以連 */
+  to?: string;
   /** 所在的 Project（報表與檢視） */
   project?: { id: string; name: string } | null;
   /** 所在的報表（檢視） */
@@ -254,11 +269,14 @@ interface Row {
   unsupported?: number;
   /** 我的最愛的對象 */
   favorite?: { report: string; view: string | null };
+  /** 可以管理的對象（「…」選單與勾選）；能做什麼由 ContentManage 決定 */
+  target?: Target;
 }
 
 const KIND_NAMES: Record<Row["kind"], string> = {
   project: "Project",
   workbook: "報表",
+  tableau: "報表",
   dashboard: "dashboard",
   story: "Story",
   worksheet: "工作表",
@@ -266,6 +284,7 @@ const KIND_NAMES: Record<Row["kind"], string> = {
 const KIND_ICONS: Record<Row["kind"], IconName> = {
   project: "project",
   workbook: "workbook",
+  tableau: "workbook",
   dashboard: "view",
   story: "view",
   worksheet: "view",
@@ -273,7 +292,9 @@ const KIND_ICONS: Record<Row["kind"], IconName> = {
 
 /**
  * 探索（Tableau Server 的 Explore）：最上層依內容類型列出（最上層的 Project、所有報表、所有檢視、所有資料源），
- * 點 Project 一層一層進去；清單可以排序，上方的搜尋框邊打邊找全部的報表與檢視。
+ * 點 Project 一層一層進去；清單可以排序，上方的搜尋框邊打邊找全部的報表與檢視。能管理內容的人（報表的擁有者、
+ * Project 的負責人、站台管理員）在清單上勾選後用「動作」一次處理多個，或用每一列名稱後面的「…」；「新增」建立
+ * Project（站台管理員）與發布資料源。
  */
 export function ExplorePage({ me, search: locationSearch }: { me: Me; search: string }) {
   const [workbooks, setWorkbooks] = useState<WorkbookSummary[] | null>(null);
@@ -287,7 +308,10 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
     const column = SORTS.some((s) => s.value === saved) ? (saved as SortColumn) : "name";
     return { column, descending: DESCENDING[column] };
   });
+  // 管理的動作（改名、移動、刪除…）做完之後重新讀取（畫面不先清掉）
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
+    void revision;
     api
       .workbooks()
       .then(setWorkbooks)
@@ -301,13 +325,33 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
         .list()
         .then((items) => setSources(items.length))
         .catch(() => setSources(null));
-  }, [me.user]);
+  }, [me.user, revision]);
 
   const params = new URLSearchParams(locationSearch);
   const text = (params.get("q") ?? "").trim();
   const query = text.toLowerCase();
   const matches = (value: string | null | undefined) => !!value && value.toLowerCase().includes(query);
   const project = projects.find((p) => p.id === params.get("project")) ?? null;
+  // 刪掉目前所在的 Project 之後回到上一層：「已刪除」留在畫面上，不跟著換頁清掉
+  const keepMessage = useRef(false);
+  const manage = useContentManage({
+    me,
+    datasources: sources !== null,
+    onChanged: (change) => {
+      setRevision((n) => n + 1);
+      if (change.ok && change.action === "delete" && project && change.targets.some((t) => t.id === project.id)) {
+        keepMessage.current = true;
+        navigate(explorePath(project.parent ?? undefined));
+      }
+    },
+  });
+  const forget = manage.clear;
+  // 換到另一個 Project、另一類內容或搜尋時（locationSearch 變了），清掉上一頁的訊息
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (keepMessage.current) keepMessage.current = false;
+    else forget();
+  }, [forget, locationSearch]);
   const asked = params.get("type");
   const type: ContentType =
     asked === "projects" || asked === "workbooks" || asked === "views"
@@ -346,8 +390,20 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
     kind: "project",
     name: p.name,
     to: explorePath(p.id),
+    owner: p.owner,
     contents: `${within(p.id)} 份報表`,
+    target: { kind: "project", id: p.id, name: p.name },
   });
+  // Tableau 匯入、還沒發布到報表庫的 workbook（站台管理員才有這份資料）：權限可以先設好
+  const pending = (manage.site?.workbooks ?? []).filter((w) => !w.published);
+  /** 沒有發布到報表庫、直接放在伺服器上的報表：權限是同一個 Project 裡同名的 Tableau workbook 的 */
+  const imported = (wb: WorkbookSummary) =>
+    pending.find((w) => w.project === wb.project && w.name.toLowerCase() === wb.name.toLowerCase());
+  const reportTarget = (wb: WorkbookSummary): Target | undefined => {
+    if (wb.published) return { kind: "report", id: wb.id, name: wb.name, published: wb.published };
+    const workbook = imported(wb);
+    return workbook && { kind: "tableau", id: workbook.id, name: wb.name };
+  };
   const reportRow = (wb: WorkbookSummary): Row => ({
     key: `workbook:${wb.id}`,
     kind: "workbook",
@@ -360,6 +416,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
     contents: `${viewsOf(wb).length} 個檢視`,
     unsupported: wb.unsupported,
     favorite: { report: wb.id, view: null },
+    target: reportTarget(wb),
   });
   const viewRows = (wb: WorkbookSummary): Row[] =>
     viewsOf(wb).map((view) => ({
@@ -382,9 +439,22 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
       ...all.flatMap(viewRows).filter((row) => matches(row.name)),
     ];
   } else if (project) {
+    const here = all.filter((wb) => wb.project === project.id);
+    const served = new Set(here.map((wb) => imported(wb)?.id));
     rows = [
       ...projects.filter((p) => p.parent === project.id).map(projectRow),
-      ...all.filter((wb) => wb.project === project.id).map(reportRow),
+      ...here.map(reportRow),
+      ...pending
+        .filter((w) => w.project === project.id && !served.has(w.id))
+        .map(
+          (w): Row => ({
+            key: `tableau:${w.id}`,
+            kind: "tableau",
+            name: w.name,
+            owner: w.owner,
+            target: { kind: "tableau", id: w.id, name: w.name },
+          }),
+        ),
     ];
   } else if (type === "projects") {
     rows = projects.filter((p) => !p.parent).map(projectRow);
@@ -393,7 +463,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
   } else {
     rows = all.map(reportRow);
   }
-  const rank = (row: Row) => (row.kind === "project" ? 0 : row.kind === "workbook" ? 1 : 2);
+  const rank = (row: Row) => ({ project: 0, workbook: 1, tableau: 2 })[row.kind as string] ?? 3;
   const byName = (a: Row, b: Row) => a.name.localeCompare(b.name, "zh-Hant");
   const compare: Record<SortColumn, (a: Row, b: Row) => number> = {
     name: byName,
@@ -403,7 +473,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
   };
   rows.sort(
     (a, b) =>
-      // Project 在前、報表其次、檢視最後；沒有擁有者的排在最後
+      // Project 在前、報表其次（還沒發布的在發布了的後面）、檢視最後；沒有擁有者的排在最後
       rank(a) - rank(b) ||
       (column === "owner" ? Number(!a.owner) - Number(!b.owner) : 0) ||
       compare[column](a, b) * (descending ? -1 : 1) ||
@@ -411,6 +481,15 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
   );
 
   const starred = favorites !== null && rows.some((r) => r.favorite);
+  // 每一列的「…」選單，與可以勾選的列（Project 與報表庫的報表中，登入者至少能做一件事的）
+  const menus = new Map(rows.map((r) => [r.key, r.target ? manage.rowItems(r.target) : []]));
+  const showMenu = rows.some((r) => (menus.get(r.key)?.length ?? 0) > 0);
+  const selectable = rows.filter((r) => r.target && r.target.kind !== "tableau" && manage.can(r.target));
+  const selectableKeys = new Set(selectable.map((r) => r.key));
+  const selection = useSelection(selectable.map((r) => r.key));
+  const chosen = selectable.filter((r) => selection.has(r.key)).map((r) => r.target as Target);
+  const newItems = query ? [] : manage.newItems(project?.id ?? null);
+  const projectItems = project && !query ? manage.rowItems({ kind: "project", id: project.id, name: project.name }) : [];
   const showProject = !project && rows.some((r) => r.project);
   const showReport = rows.some((r) => r.report);
   const showContents = rows.some((r) => r.contents);
@@ -446,12 +525,25 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
       )}
       <div className="explore-head">
         {project && !query ? (
-          <h1 className="content-title">
-            <span className="content-icon">
-              <Icon name="project" />
-            </span>
-            {project.name}
-          </h1>
+          <div>
+            <div className="report-title">
+              <h1 className="content-title">
+                <span className="content-icon">
+                  <Icon name="project" />
+                </span>
+                {project.name}
+              </h1>
+              {projectItems.length > 0 && <RowMenu name={project.name} items={projectItems} />}
+            </div>
+            {project.owner && (
+              <dl className="content-meta">
+                <div>
+                  <dt>擁有者</dt>
+                  <dd>{project.owner}</dd>
+                </div>
+              </dl>
+            )}
+          </div>
         ) : (
           <h1>探索</h1>
         )}
@@ -478,22 +570,40 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
           </button>
         </p>
       )}
-      {workbooks && !query && (
+      {manage.messages}
+      {workbooks && (!query || selectable.length > 0) && (
         <div className="admin-actions explore-tools">
-          <label className="sort-by">
-            排序依據
-            <select aria-label="排序依據" value={column} onChange={(e) => choose(e.target.value as SortColumn)}>
-              {SORTS.filter((s) => sortable[s.value]).map((s) => (
-                <option key={s.value} value={s.value}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {newItems.length > 0 && (
+            <MenuButton
+              label={
+                <>
+                  新增<span className="caret" aria-hidden="true">▾</span>
+                </>
+              }
+              ariaLabel="新增"
+              className="primary"
+              items={newItems}
+            />
+          )}
+          {selectable.length > 0 && <SelectionActions selection={selection} items={manage.bulkItems(chosen)} />}
+          {!query && (
+            <label className="sort-by">
+              排序依據
+              <select aria-label="排序依據" value={column} onChange={(e) => choose(e.target.value as SortColumn)}>
+                {SORTS.filter((s) => sortable[s.value]).map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       )}
-      {!query && project && rows.length === 0 && <p className="hint">這個 Project 裡沒有你可以看的內容。</p>}
-      {!query && !project && workbooks?.length === 0 && (
+      {!query && project && rows.length === 0 && (
+        <p className="hint">{manage.site ? "這個 Project 裡還沒有內容。" : "這個 Project 裡沒有你可以看的內容。"}</p>
+      )}
+      {!query && !project && workbooks?.length === 0 && rows.length === 0 && (
         <p className="hint">
           {me.mode === "none" ? "fixtures 中沒有報表。" : "沒有可以檢視的報表；請向報表的擁有者申請權限。"}
         </p>
@@ -503,10 +613,12 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
           <table className="admin-table explore-table">
             <thead>
               <tr>
+                {selectable.length > 0 && <SelectAll selection={selection} />}
                 {starred && <th className="star-cell" aria-label="我的最愛" />}
                 <SortHeader sort={sorting} column="name">
                   名稱
                 </SortHeader>
+                {showMenu && <th className="row-actions" aria-label="動作" />}
                 <th>類型</th>
                 {showContents && <th>內容</th>}
                 {showReport && <th>報表</th>}
@@ -532,10 +644,18 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
               {rows.map((row) => (
                 <tr
                   key={row.key}
+                  className={selection.has(row.key) ? "selected" : undefined}
                   data-kind={row.kind}
                   data-report={row.kind === "workbook" ? row.favorite?.report : undefined}
                   data-project={row.kind === "project" ? row.key.slice("project:".length) : undefined}
+                  data-workbook={row.kind === "tableau" ? row.key.slice("tableau:".length) : undefined}
                 >
+                  {selectable.length > 0 &&
+                    (selectableKeys.has(row.key) ? (
+                      <SelectRow selection={selection} id={row.key} name={row.name} />
+                    ) : (
+                      <td className="select-cell" />
+                    ))}
                   {starred && (
                     <td className="star-cell">
                       {row.favorite && (
@@ -551,7 +671,12 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
                     <span className="name-wrap">
                       <Icon name={KIND_ICONS[row.kind]} />
                       <span className="name-text">
-                        <Link to={row.to}>{row.name}</Link>
+                        {row.to ? <Link to={row.to}>{row.name}</Link> : row.name}
+                        {row.kind === "tableau" && (
+                          <span className="tb-tag" title="Tableau 匯入的 workbook，還沒有發布到這裡；權限可以先設好">
+                            還沒發布
+                          </span>
+                        )}
                         {!!row.unsupported && (
                           <span className="tb-tag" title={`有 ${row.unsupported} 筆不支援的元素`}>
                             不支援 {row.unsupported}
@@ -560,6 +685,12 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
                       </span>
                     </span>
                   </td>
+                  {showMenu &&
+                    ((menus.get(row.key)?.length ?? 0) > 0 ? (
+                      <RowActions name={row.name} items={menus.get(row.key) ?? []} />
+                    ) : (
+                      <td className="row-actions" />
+                    ))}
                   <td>{KIND_NAMES[row.kind]}</td>
                   {showContents && <td>{row.contents ?? ""}</td>}
                   {showReport && <td>{row.report && <Link to={reportPath(row.report.id)}>{row.report.name}</Link>}</td>}
@@ -577,6 +708,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
           </table>
         </div>
       )}
+      {manage.dialogs}
     </div>
   );
 }
@@ -586,8 +718,9 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
 type ReportTab = "views" | "datasources" | "extracts";
 
 /**
- * 報表頁（Tableau Server 的 workbook 頁）：上面是導覽路徑、名稱、我的最愛的星號與詳細資料（擁有者、修改時間、
- * 版本、檢視次數），能管理的人在下面有一排動作的按鈕；再下面是分頁——檢視、資料源、萃取更新。
+ * 報表頁（Tableau Server 的 workbook 頁）：上面是導覽路徑、名稱、我的最愛的星號、「…」選單（下載、版本紀錄，
+ * 能管理的人還有改名、移動、權限、擁有者、刪除）與詳細資料（擁有者、修改時間、版本、檢視次數）；下面是分頁——
+ * 檢視、資料源、萃取更新。
  */
 export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
   const [report, setReport] = useState<WorkbookSummary | null>(null);
@@ -625,12 +758,16 @@ export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
       .catch(() => setAccess(null));
   }, [workbook, revision]);
   const manageable = !!report?.published && !!me.user;
-  const manage = useReportManage({
-    report: workbook,
-    enabled: manageable,
-    onChanged: () => setRevision((n) => n + 1),
-    onDeleted: () => navigate("/explore"),
+  const manage = useContentManage({
+    me,
+    onChanged: (change) => {
+      // 沒做成的修改不重新讀取：失敗的原因與對話框留在畫面上
+      if (!change.ok) return;
+      if (change.action === "delete") navigate("/explore");
+      else setRevision((n) => n + 1);
+    },
   });
+  const extract = useReportExtracts({ report: workbook, enabled: manageable });
   usePageTitle(report?.name);
   if (error)
     return (
@@ -648,7 +785,10 @@ export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
   const views = viewsOf(report);
   const tabs: [ReportTab, string, number][] = [["views", "檢視", views.length]];
   if (sources && sources.length > 0) tabs.push(["datasources", "資料源", sources.length]);
-  if (manageable && manage.extracts) tabs.push(["extracts", "萃取更新", manage.extractCount]);
+  if (manageable && extract.extracts) tabs.push(["extracts", "萃取更新", extract.extractCount]);
+  const items = report.published
+    ? manage.rowItems({ kind: "report", id: workbook, name: report.name, published: report.published })
+    : [];
   const current = tabs.some(([key]) => key === tab) ? tab : "views";
   const details: [string, React.ReactNode][] = [];
   if (report.owner) details.push(["擁有者", report.owner]);
@@ -676,6 +816,7 @@ export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
           <div className="report-title">
             <h1>{report.name}</h1>
             {access?.store && <Star on={has(workbook, null)} label={report.name} onToggle={() => toggle(workbook, null)} />}
+            {items.length > 0 && <RowMenu name={report.name} items={items} />}
           </div>
           <dl className="content-meta">
             {details.map(([label, value]) => (
@@ -694,7 +835,7 @@ export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
         </div>
       </div>
       {report.unsupported > 0 && <div className="error">有 {report.unsupported} 筆不支援的元素</div>}
-      {manageable && manage.actions}
+      {manage.messages}
       <nav className="tabs underline" aria-label="報表的內容">
         {tabs.map(([key, label, count]) => (
           <button
@@ -779,7 +920,8 @@ export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
           </table>
         </section>
       )}
-      {current === "extracts" && <section className="admin-section">{manage.extracts}</section>}
+      {current === "extracts" && <section className="admin-section">{extract.extracts}</section>}
+      {manage.dialogs}
     </div>
   );
 }

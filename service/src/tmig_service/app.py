@@ -913,8 +913,11 @@ def create_app(
 
     @app.get("/api/home/projects")
     def home_projects(user: User) -> list[dict[str, Any]]:
-        """首頁依 Project 瀏覽（發布用的 Project 清單是 /api/projects，見 tmig_service.publishing）：登入者看得到的報表所在的 Project 與它們的上層（上層在前）。沒有報表的 Project
-        不列出（Tableau 依 Project 本身的權限列出，這裡沒有另外判斷 Project 的檢視權限）。"""
+        """探索依 Project 瀏覽（發布用的 Project 清單是 /api/projects，見 tmig_service.publishing）：登入者看得到的
+        報表所在的 Project 與它們的上層（上層在前），附擁有者。站台管理員看得到全部的 Project（沒有報表的也要能
+        管理）；其他人看不到沒有報表的 Project（Tableau 依 Project 本身的權限列出，這裡沒有另外判斷 Project 的
+        檢視權限）。"""
+        everything = user is not None and (user.site_role or "") in ADMIN_ROLES
         used: set[str] = set()
         for name in workspace.names():
             loaded = workspace.get(name)
@@ -924,7 +927,7 @@ def create_app(
             if entry is not None and entry.project:
                 used.add(entry.project)
         known = {p.id: p for p in rights.projects()}
-        shown: set[str] = set()
+        shown: set[str] = set(known) if everything else set()
         for project_id in used:
             current = known.get(project_id)
             while current is not None and current.id not in shown:
@@ -936,6 +939,7 @@ def create_app(
                 "name": p.name,
                 "parent": p.parent if p.parent in shown else None,
                 "path": rights.project_path(p.id),
+                "owner": p.owner,
             }
             for p in rights.projects()
             if p.id in shown

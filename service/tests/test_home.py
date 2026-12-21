@@ -156,12 +156,20 @@ def test_report_list_has_project_owner_modified_and_visits(tmp_path: Path) -> No
     )
     assert again.get(f"/api/workbooks/{north}/summary").json()["visits"] == 2
 
-    # Project：看得到的報表所在的 Project 與上層（上層在前）；沒有報表的 Project 不列
-    projects = amy.get("/api/home/projects").json()
-    assert [(p["id"], p["parent"], p["path"]) for p in projects] == [
-        ("sales", None, "Sales"),
-        ("north", "sales", "Sales / 華北"),
-        ("finance", None, "Finance"),
+    # Project：看得到的報表所在的 Project 與上層（上層在前），附擁有者；沒有報表的 Project 不列
+    carol = login(app, "carol")
+    projects = carol.get("/api/home/projects").json()
+    assert [(p["id"], p["parent"], p["path"], p["owner"]) for p in projects] == [
+        ("sales", None, "Sales", "amy"),
+        ("north", "sales", "Sales / 華北", "amy"),
+        ("finance", None, "Finance", "amy"),
+    ]
+    # 站台管理員看得到全部的 Project：沒有報表的也要能在探索裡管理
+    assert [p["id"] for p in amy.get("/api/home/projects").json()] == [
+        "sales",
+        "north",
+        "finance",
+        "empty",
     ]
     # bob 看不到 Finance 的報表，也就看不到 Finance
     bob = login(app, "bob")

@@ -1,30 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { type Effective, PermissionsDialog, type Rule } from "./Admin";
 import { request } from "./api";
-import { ConfirmDialog, PromptDialog } from "./dialogs";
+import { ConfirmDialog } from "./dialogs";
 import { type ExtractTaskItem, type ScheduleItem, type SchedulerStatus, scheduleApi, when } from "./schedules";
 import { Modal } from "./Server";
 
 /**
- * 報表頁的管理（Tableau 內容的動作）：報表的擁有者、Project 的負責人與站台管理員在這裡改名、移動、換擁有者、
- * 設權限、刪除，以及替這份報表排萃取更新。能做哪些由伺服器決定（GET /api/reports/<報表>/manage）；什麼都不能做的
- * 人看不到。報表頁把它分成兩處：標題下面的一排按鈕（`actions`），與「萃取更新」分頁的內容（`extracts`）。
+ * 報表頁的「萃取更新」分頁：報表的擁有者、Project 的負責人與站台管理員替這份報表排萃取更新（選站台管理員建立的
+ * 排程、完整或增量、立即執行、繼續暫停的工作、移除）。能不能排由伺服器決定
+ * （GET /api/reports/<報表>/extract-tasks）；不能排的人沒有這個分頁。改名、移動、權限等動作在標題旁邊的「…」選單
+ * （ContentManage.tsx）。
  */
-interface Manage {
-  can: { rename: boolean; move: boolean; owner: boolean; permissions: boolean; delete: boolean };
-  name?: string;
-  project?: string;
-  project_path?: string;
-  owner?: string;
-  locked?: boolean;
-  rules?: Rule[];
-  /** 可以移去的 Project（能發布到那裡的） */
-  projects?: { id: string; path: string }[];
-  users?: { name: string; domain: string | null; full_name: string | null }[];
-  groups?: { name: string }[];
-  capabilities?: Record<string, string>;
-}
-
 interface Extracts {
   timezone: string | null;
   scheduler: SchedulerStatus;
@@ -35,77 +20,44 @@ interface Extracts {
   tasks: ExtractTaskItem[];
 }
 
-const body = (value: unknown) => ({ body: JSON.stringify(value) });
-const path = (report: string) => encodeURIComponent(report);
-const manageApi = {
-  get: (report: string) => request<Manage>(`/api/reports/${path(report)}/manage`),
-  update: (report: string, patch: Record<string, unknown>) =>
-    request<unknown>(`/api/admin/reports/${path(report)}`, { method: "PATCH", ...body(patch) }),
-  remove: (report: string) => request<void>(`/api/admin/reports/${path(report)}`, { method: "DELETE" }),
-  extracts: (report: string) => request<Extracts>(`/api/reports/${path(report)}/extract-tasks`),
-  effective: (report: string, user: { name: string; domain: string | null }) =>
-    request<Effective>(
-      `/api/admin/effective?${new URLSearchParams({
-        report,
-        user: user.name,
-        ...(user.domain ? { domain: user.domain } : {}),
-      })}`,
-    ),
-};
+type Dialog = "task" | { removeTask: ExtractTaskItem };
 
-type Dialog = "rename" | "move" | "owner" | "permissions" | "delete" | "task" | { removeTask: ExtractTaskItem };
-
-export function useReportManage({
+export function useReportExtracts({
   report,
   enabled,
-  onChanged,
-  onDeleted,
 }: {
   report: string;
-  /** 發布到報表庫的報表、有登入的人才問伺服器能做什麼 */
+  /** 發布到報表庫的報表、有登入的人才問伺服器 */
   enabled: boolean;
-  /** 改名、移動、換擁有者之後：報表頁重新讀取 */
-  onChanged: () => void;
-  onDeleted: () => void;
 }): {
-  /** 標題下面的按鈕、訊息與對話框；什麼都不能做時為 null */
-  actions: React.ReactNode;
   /** 「萃取更新」分頁的內容；這份報表不能排萃取更新時為 null */
   extracts: React.ReactNode;
   /** 已經排的萃取更新數 */
   extractCount: number;
 } {
-  const [info, setInfo] = useState<Manage | null>(null);
   const [extracts, setExtracts] = useState<Extracts | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(() => {
     if (!enabled) {
-      setInfo(null);
       setExtracts(null);
       return;
     }
-    manageApi
-      .get(report)
-      .then(setInfo)
-      .catch(() => setInfo(null));
-    // 沒有排程功能的伺服器、不是擁有者：沒有這一區
-    manageApi
-      .extracts(report)
+    // 沒有排程功能的伺服器、不是擁有者：沒有這個分頁
+    request<Extracts>(`/api/reports/${encodeURIComponent(report)}/extract-tasks`)
       .then(setExtracts)
       .catch(() => setExtracts(null));
   }, [report, enabled]);
   useEffect(reload, [reload]);
-  /** 執行一個修改：成功後重新讀取，失敗時把原因顯示在對話框上面。 */
-  const run = async (work: () => Promise<unknown>, done: string, after?: () => void): Promise<boolean> => {
+  /** 執行一個修改：成功後重新讀取，失敗時顯示原因。 */
+  const run = async (work: () => Promise<unknown>, done: string): Promise<boolean> => {
     setError(null);
     setNotice(null);
     try {
       await work();
       setNotice(done);
       reload();
-      after?.();
       return true;
     } catch (e) {
       setError((e as Error).message);
@@ -117,12 +69,19 @@ export function useReportManage({
     setError(null);
   };
 
-  const can = info?.can;
-  const manageable = !!can && Object.values(can).some(Boolean);
   const schedulable = !!extracts && extracts.extract;
-  const name = info?.name ?? report;
-  const extractsPart = schedulable && extracts && (
+  const part = schedulable && extracts && (
     <div className="manage-extracts" role="group" aria-label="萃取更新">
+      {notice && (
+        <p className="manage-notice" role="status">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p className="error manage-alert" role="alert">
+          {error}
+        </p>
+      )}
       {!extracts.scheduler.running && (
         <p className="hint">排程器沒有在執行：排程與「立即執行」要等站台管理員啟動排程器之後才會執行。</p>
       )}
@@ -195,104 +154,7 @@ export function useReportManage({
         </button>
         {extracts.schedules.length === 0 && <span className="hint">站台管理員還沒有建立萃取更新用的排程。</span>}
       </div>
-    </div>
-  );
-  const actions = (manageable || schedulable) && (
-    <section className="report-manage" aria-label="管理">
-      {notice && (
-        <p className="manage-notice" role="status">
-          {notice}
-        </p>
-      )}
-      {error && (
-        <p className="error manage-alert" role="alert">
-          {error}
-        </p>
-      )}
-      {manageable && can && (
-        <div className="manage-actions">
-          {can.rename && (
-            <button type="button" onClick={() => setDialog("rename")}>
-              重新命名…
-            </button>
-          )}
-          {can.move && (
-            <button type="button" onClick={() => setDialog("move")}>
-              移動…
-            </button>
-          )}
-          {can.owner && (
-            <button type="button" onClick={() => setDialog("owner")}>
-              變更擁有者…
-            </button>
-          )}
-          {can.permissions && (
-            <button type="button" onClick={() => setDialog("permissions")}>
-              權限…
-            </button>
-          )}
-          {can.delete && (
-            <button type="button" className="danger" onClick={() => setDialog("delete")}>
-              刪除…
-            </button>
-          )}
-        </div>
-      )}
-
-      {dialog === "rename" && (
-        <PromptDialog
-          title="重新命名"
-          label="報表的名稱"
-          initial={name}
-          onClose={close}
-          onSubmit={(value) => run(() => manageApi.update(report, { name: value }), "已重新命名", onChanged)}
-        />
-      )}
-      {dialog === "move" && info?.projects && (
-        <ChoiceDialog
-          title={`移動「${name}」`}
-          label="移到 Project"
-          hint={`目前在「${info.project_path ?? ""}」。只列出你可以發布的 Project。`}
-          options={info.projects.map((p) => ({ value: p.id, label: p.path }))}
-          confirm="移動"
-          onClose={close}
-          onSubmit={(project) => run(() => manageApi.update(report, { project }), "已移動", onChanged)}
-        />
-      )}
-      {dialog === "owner" && info?.users && (
-        <ChoiceDialog
-          title={`變更「${name}」的擁有者`}
-          label="新的擁有者"
-          hint="交給別人之後，你不再是這份報表的擁有者：除非另外有權限，之後就不能在這裡管理它。"
-          options={info.users
-            .filter((u) => u.name.toLowerCase() !== (info.owner ?? "").toLowerCase())
-            .map((u) => ({ value: u.name, label: u.full_name ? `${u.full_name}（${u.name}）` : u.name }))}
-          confirm="變更"
-          onClose={close}
-          onSubmit={(owner) => run(() => manageApi.update(report, { owner }), "已變更擁有者", onChanged)}
-        />
-      )}
-      {dialog === "permissions" && info?.rules && info.capabilities && (
-        <PermissionsDialog
-          title={`「${name}」的權限`}
-          site={{ users: info.users ?? [], groups: info.groups ?? [] }}
-          capabilities={info.capabilities}
-          rules={info.rules}
-          locked={info.locked ?? false}
-          onClose={close}
-          onSave={(rules) => run(() => manageApi.update(report, { rules }), "已更新權限")}
-          effective={(user) => manageApi.effective(report, user)}
-        />
-      )}
-      {dialog === "delete" && (
-        <ConfirmDialog
-          title="刪除報表"
-          message={`刪除「${name}」與它的每一版？報表會移到報表庫的垃圾桶，需要時可以請站台管理員救回。`}
-          onClose={close}
-          onConfirm={() => run(() => manageApi.remove(report), "已刪除", onDeleted)}
-        />
-      )}
-      {dialog === "task" && extracts && (
+      {dialog === "task" && (
         <NewTaskDialog
           schedules={extracts.schedules}
           onClose={close}
@@ -310,62 +172,9 @@ export function useReportManage({
           onConfirm={() => run(() => scheduleApi.deleteTask(dialog.removeTask.id), "已移除萃取更新")}
         />
       )}
-    </section>
+    </div>
   );
-  return {
-    actions: actions || null,
-    extracts: extractsPart || null,
-    extractCount: extracts?.tasks.length ?? 0,
-  };
-}
-
-/** 從清單中選一個（移到哪個 Project、交給哪個使用者）。 */
-function ChoiceDialog({
-  title,
-  label,
-  hint,
-  options,
-  confirm,
-  onClose,
-  onSubmit,
-}: {
-  title: string;
-  label: string;
-  hint?: string;
-  options: { value: string; label: string }[];
-  confirm: string;
-  onClose: () => void;
-  onSubmit: (value: string) => Promise<boolean>;
-}) {
-  const [value, setValue] = useState(options[0]?.value ?? "");
-  return (
-    <Modal title={title} onClose={onClose}>
-      {hint && <p className="hint">{hint}</p>}
-      <label className="admin-field">
-        {label}
-        <select value={value} onChange={(e) => setValue(e.target.value)}>
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="primary"
-          disabled={!value}
-          onClick={() => void onSubmit(value).then((ok) => ok && onClose())}
-        >
-          {confirm}
-        </button>
-        <button type="button" onClick={onClose}>
-          取消
-        </button>
-      </div>
-    </Modal>
-  );
+  return { extracts: part || null, extractCount: extracts?.tasks.length ?? 0 };
 }
 
 function NewTaskDialog({

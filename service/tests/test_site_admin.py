@@ -433,6 +433,14 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
         "can": dict.fromkeys(("rename", "move", "owner", "permissions", "delete"), False)
     }
     assert carol.get("/api/reports/nope/manage").status_code == 404
+    # 探索的清單：每個人對每一份報表能做的事（與單一報表的相同），只列至少能做一件的
+    assert carol.get("/api/manage/reports").json() == {report: mine["can"]}
+    assert bob.get("/api/manage/reports").json() == {}
+    assert TestClient(app).get("/api/manage/reports").status_code == 401  # 沒有登入
+    # 站台管理員什麼都能做（移動也是：管理員可以移到任何一個 Project）
+    everything = amy.get("/api/manage/reports").json()
+    assert everything == {report: dict.fromkeys(mine["can"], True)}
+    assert everything[report] == amy.get(f"/api/reports/{report}/manage").json()["can"]
 
     # 改名：擁有者可以，別人不行；同一個 Project 裡不能同名
     assert bob.patch(url, json={"name": "x"}).status_code == 403
@@ -452,6 +460,7 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
     assert amy.patch("/api/admin/projects/p-sales", json={"rules": rules}).status_code == 200
     mine = carol.get(f"/api/reports/{report}/manage").json()
     assert mine["can"]["move"] and mine["projects"] == [{"id": "p-sales", "path": "Sales"}]
+    assert carol.get("/api/manage/reports").json() == {report: mine["can"]}
     moved = carol.patch(url, json={"project": "p-sales"})
     assert moved.status_code == 200 and moved.json()["project_path"] == "Sales"
     # bob（Viewer）不能發布，也不是擁有者
@@ -474,6 +483,8 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
     assert carol.patch(url, json={"owner": "nobody"}).status_code == 422
     assert carol.patch(url, json={"owner": "bob"}).status_code == 200
     assert not any(carol.get(f"/api/reports/{report}/manage").json()["can"].values())
+    assert carol.get("/api/manage/reports").json() == {}
+    assert list(bob.get("/api/manage/reports").json()) == [report]
     assert carol.patch(url, json={"name": "y"}).status_code == 403
     assert carol.delete(url).status_code == 403
     # 新的擁有者可以刪除

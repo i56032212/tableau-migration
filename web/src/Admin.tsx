@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { request } from "./api";
 import {
   Badge,
   FilterButton,
   FilterLayout,
   forEach,
-  Icon,
   type IconName,
-  MenuButton,
   NameCell,
   RowActions,
   SelectAll,
@@ -18,13 +16,13 @@ import {
   useSort,
 } from "./adminList";
 import { ScheduleTabs, TASK_TABS, type TaskTab } from "./AdminSchedules";
-import { datasourceApi, type DatasourceItem, PublishDatasourceDialog } from "./Datasources";
 import { ChecklistDialog, ConfirmDialog, PromptDialog } from "./dialogs";
+import { redirect } from "./nav";
 import { formatTime, Modal } from "./Server";
 import { ADMIN_NAV } from "./Shell";
 import type { Me } from "./types";
 
-// 站台管理：Project、報表、使用者、群組與權限（tmig_service.admin）
+// 站台管理：使用者、群組、排程、作業與站台狀態；權限的對話框也在這裡（Project 與報表在探索裡管理，見 ContentManage.tsx）
 
 type Mode = "Allow" | "Deny";
 interface Grantee {
@@ -36,7 +34,7 @@ export interface Rule {
   grantee: Grantee;
   capabilities: Record<string, Mode>;
 }
-interface Project {
+export interface Project {
   id: string;
   name: string;
   parent: string | null;
@@ -47,7 +45,7 @@ interface Project {
   path: string;
   children: number;
 }
-interface SiteUser {
+export interface SiteUser {
   name: string;
   full_name: string | null;
   domain: string | null;
@@ -73,7 +71,7 @@ interface Report {
   rules: Rule[];
   locked: boolean;
 }
-interface TableauWorkbook {
+export interface TableauWorkbook {
   id: string;
   name: string;
   project: string | null;
@@ -85,7 +83,7 @@ interface TableauWorkbook {
   published: boolean;
   locked: boolean;
 }
-interface Site {
+export interface Site {
   source: string | null;
   imported_at: string | null;
   updated_at: string | null;
@@ -129,7 +127,7 @@ interface Usage {
   workbooks: (UsageItem & { workbook: string; name: string; views: (UsageItem & { view: string; kind: string })[] })[];
 }
 const json = (body: unknown) => ({ body: JSON.stringify(body) });
-const adminApi = {
+export const adminApi = {
   site: () => request<Site>("/api/admin/site"),
   changes: () => request<Change[]>("/api/admin/changes"),
   createProject: (body: { name: string; parent: string | null }) =>
@@ -243,7 +241,7 @@ const ACTION_NAMES: Record<string, string> = {
   "subscription.delete": "刪除訂閱",
 };
 
-type Tab = "content" | "users" | "groups" | "schedules" | "jobs" | "tasks" | "status" | "settings";
+type Tab = "users" | "groups" | "schedules" | "jobs" | "tasks" | "status" | "settings";
 type StatusTab = "usage" | "changes";
 /** 管理的區域（導覽列在共用的外框 Shell.tsx）。 */
 const NAV = ADMIN_NAV as [Tab, string, IconName][];
@@ -262,13 +260,16 @@ export function adminActive(tab?: string, sub?: string): string {
   return adminRoute(tab, sub).tab;
 }
 
-/** 網址 → 區域與分頁。之前的網址（/admin/runs、/admin/status/runs、/admin/usage、/admin/changes）照樣可以用。 */
+/**
+ * 網址 → 區域與分頁。之前的網址（/admin/runs、/admin/status/runs、/admin/usage、/admin/changes）照樣可以用；
+ * /admin 與之前的「內容與權限」（/admin/content）換到探索（Project、報表與權限在那裡管理，見 AdminPage）。
+ */
 function adminRoute(tab?: string, sub?: string): { tab: Tab; sub?: string } {
   if (tab === "runs" || (tab === "status" && sub === "runs")) return { tab: "jobs" };
   if (tab === "usage" || tab === "changes") return { tab: "status", sub: tab };
   if (tab === "status") return { tab, sub: sub === "usage" || sub === "changes" ? sub : undefined };
   if (tab === "tasks") return { tab, sub: TASK_TABS.some(([t]) => t === sub) ? sub : "extracts" };
-  return { tab: NAV.some(([t]) => t === tab) ? (tab as Tab) : "content" };
+  return { tab: NAV.some(([t]) => t === tab) ? (tab as Tab) : "users" };
 }
 
 export function AdminPage({
@@ -288,6 +289,11 @@ export function AdminPage({
   const [scheduleCount, setScheduleCount] = useState<number | null>(null);
   const route = adminRoute(tab, sub);
   const current = route.tab;
+  // 內容（Project、報表、權限）在探索裡管理：/admin 與之前的 /admin/content 換過去
+  const moved = !tab || tab === "content";
+  useEffect(() => {
+    if (moved) redirect("/explore");
+  }, [moved]);
   const reload = useCallback((keepError = false) => {
     adminApi
       .site()
@@ -324,6 +330,7 @@ export function AdminPage({
   useEffect(() => {
     setNotice(null);
   }, [current, route.sub]);
+  if (moved) return null;
   if (!me.user?.admin) {
     return (
       <>
@@ -370,7 +377,6 @@ export function AdminPage({
           )}
           {notice && <p className="success">{notice}</p>}
           {!site && !error && <p>載入中…</p>}
-          {site && current === "content" && <ContentTab site={site} run={run} />}
           {site && current === "users" && <UsersTab site={site} me={me} run={run} />}
           {site && current === "groups" && <GroupsTab site={site} run={run} />}
           {/* 排程、工作、作業、設定是同一個元件：從工作的「紀錄」跳到作業時要留著選的工作 */}
@@ -417,479 +423,11 @@ export function AdminPage({
   );
 }
 
-type Run = (work: () => Promise<unknown>, done?: string) => Promise<boolean>;
+export type Run = (work: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
-// ------------------------------------------------------------ 內容與權限
+// ------------------------------------------------------------ 權限的對話框（探索、報表頁與資料源頁共用）
 
-type Editing =
-  | { kind: "project-permissions"; project: Project }
-  | { kind: "report-permissions"; report: Report }
-  | { kind: "workbook-permissions"; workbook: TableauWorkbook }
-  | { kind: "new-project"; parent: Project | null }
-  | { kind: "rename-project"; project: Project }
-  | { kind: "move-project"; project: Project }
-  | { kind: "report"; report: Report }
-  | { kind: "delete-project"; project: Project }
-  | { kind: "delete-report"; report: Report }
-  | { kind: "publish-datasource" }
-  | { kind: "datasource-permissions"; datasource: DatasourceItem }
-  | { kind: "datasource"; datasource: DatasourceItem }
-  | { kind: "delete-datasource"; datasource: DatasourceItem };
-
-function ContentTab({ site, run }: { site: Site; run: Run }) {
-  const [editing, setEditing] = useState<Editing | null>(null);
-  const close = () => setEditing(null);
-  const tree = useMemo(() => projectTree(site.projects), [site.projects]);
-  // 伺服器上的 Published Data Source（資料源的修改後重新讀取）
-  const [datasources, setDatasources] = useState<DatasourceItem[]>([]);
-  const reloadSources = useCallback(() => {
-    datasourceApi
-      .list()
-      .then(setDatasources)
-      .catch(() => setDatasources([]));
-  }, []);
-  useEffect(reloadSources, [reloadSources]);
-  const runSource: Run = (work, done) => run(work, done).then((ok) => (ok && reloadSources(), ok));
-  return (
-    <section className="admin-section">
-      <div className="admin-actions">
-        <MenuButton
-          label={
-            <>
-              新增<span className="caret" aria-hidden="true">▾</span>
-            </>
-          }
-          ariaLabel="新增"
-          className="primary"
-          items={[
-            { label: "Project…", onSelect: () => setEditing({ kind: "new-project", parent: null }) },
-            { label: "發布資料源…", onSelect: () => setEditing({ kind: "publish-datasource" }) },
-          ]}
-        />
-        <span className="hint">報表從桌面版發布；這裡管理 Project、權限與資料源。</span>
-      </div>
-      <table className="admin-table content-table">
-        <thead>
-          <tr>
-            <th>名稱</th>
-            <th className="row-actions">動作</th>
-            <th>類型</th>
-            <th>擁有者</th>
-            <th>權限</th>
-          </tr>
-        </thead>
-        <tbody>
-          {tree.map(({ project, depth }) => (
-            <ProjectRows
-              key={project.id}
-              site={site}
-              project={project}
-              depth={depth}
-              datasources={datasources.filter((d) => d.project === project.id)}
-              edit={setEditing}
-            />
-          ))}
-        </tbody>
-      </table>
-      {editing?.kind === "new-project" && (
-        <PromptDialog
-          title={editing.parent ? `在「${editing.parent.path}」中新增 Project` : "新增 Project"}
-          label="名稱"
-          onClose={close}
-          onSubmit={(name) =>
-            run(() =>
-              adminApi.createProject({
-                name,
-                parent: editing.parent?.id ?? null,
-              }),
-            )
-          }
-        />
-      )}
-      {editing?.kind === "rename-project" && (
-        <PromptDialog
-          title="Project 改名"
-          label="名稱"
-          initial={editing.project.name}
-          onClose={close}
-          onSubmit={(name) => run(() => adminApi.updateProject(editing.project.id, { name }))}
-        />
-      )}
-      {editing?.kind === "move-project" && (
-        <MoveProjectDialog site={site} project={editing.project} onClose={close} run={run} />
-      )}
-      {editing?.kind === "delete-project" && (
-        <ConfirmDialog
-          title="刪除 Project"
-          message={`刪除「${editing.project.path}」？Project 中要先沒有報表與子 Project。`}
-          onClose={close}
-          onConfirm={() => run(() => adminApi.deleteProject(editing.project.id), "已刪除 Project")}
-        />
-      )}
-      {editing?.kind === "project-permissions" && (
-        <ProjectPermissionsDialog site={site} project={editing.project} onClose={close} run={run} />
-      )}
-      {editing?.kind === "report-permissions" && (
-        <PermissionsDialog
-          title={`「${editing.report.name}」的權限`}
-          site={site}
-          capabilities={site.workbook_capabilities}
-          rules={editing.report.rules}
-          locked={editing.report.locked}
-          onClose={close}
-          onSave={(rules) => run(() => adminApi.updateReport(editing.report.id, { rules }), "已更新權限")}
-          effective={(user) => adminApi.effective({ report: editing.report.id }, user)}
-        />
-      )}
-      {editing?.kind === "workbook-permissions" && (
-        <WorkbookPermissionsDialog site={site} workbook={editing.workbook} onClose={close} run={run} />
-      )}
-      {editing?.kind === "report" && <ReportDialog site={site} report={editing.report} onClose={close} run={run} />}
-      {editing?.kind === "delete-report" && (
-        <ConfirmDialog
-          title="刪除報表"
-          message={`刪除「${editing.report.name}」與它的每一版？報表會移到報表庫的 trash/，需要時可以由管理員救回。`}
-          onClose={close}
-          onConfirm={() => run(() => adminApi.deleteReport(editing.report.id), "已刪除報表")}
-        />
-      )}
-      {editing?.kind === "publish-datasource" && (
-        <PublishDatasourceDialog
-          projects={site.projects.map((p) => ({ id: p.id, path: p.path }))}
-          onClose={close}
-          onDone={(item) => {
-            close();
-            void runSource(() => Promise.resolve(), `已發布資料源「${item.name}」第 ${item.version} 版`);
-          }}
-        />
-      )}
-      {editing?.kind === "datasource-permissions" && (
-        <PermissionsDialog
-          title={`資料源「${editing.datasource.name}」的權限`}
-          site={site}
-          capabilities={DATASOURCE_CAPABILITIES}
-          rules={editing.datasource.rules as Rule[]}
-          locked={false}
-          onClose={close}
-          onSave={(rules) => runSource(() => datasourceApi.update(editing.datasource.id, { rules }), "已更新權限")}
-        />
-      )}
-      {editing?.kind === "datasource" && (
-        <DatasourceDialog site={site} datasource={editing.datasource} onClose={close} run={runSource} />
-      )}
-      {editing?.kind === "delete-datasource" && (
-        <ConfirmDialog
-          title="刪除資料源"
-          message={`刪除資料源「${editing.datasource.name}」與它的每一版？用到它的報表改用報表裡的資料。`}
-          onClose={close}
-          onConfirm={() => runSource(() => datasourceApi.remove(editing.datasource.id), "已刪除資料源")}
-        />
-      )}
-    </section>
-  );
-}
-
-function projectTree(projects: Project[]): { project: Project; depth: number }[] {
-  const result: { project: Project; depth: number }[] = [];
-  const visit = (parent: string | null, depth: number) => {
-    projects
-      .filter((p) => p.parent === parent)
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .forEach((project) => {
-        result.push({ project, depth });
-        visit(project.id, depth + 1);
-      });
-  };
-  visit(null, 0);
-  return result;
-}
-
-function ProjectRows({
-  site,
-  project,
-  depth,
-  datasources,
-  edit,
-}: {
-  site: Site;
-  project: Project;
-  depth: number;
-  datasources: DatasourceItem[];
-  edit: (e: Editing) => void;
-}) {
-  const reports = site.reports.filter((r) => r.project === project.id);
-  const workbooks = site.workbooks.filter((w) => w.project === project.id && !w.published);
-  const indent = { paddingLeft: `${8 + depth * 20}px` };
-  const inner = { paddingLeft: `${28 + depth * 20}px` };
-  return (
-    <>
-      <tr className="project-row" data-project={project.id}>
-        <td className="name-cell" style={indent}>
-          <span className="name-wrap">
-            <Icon name="project" />
-            <strong className="name-text">{project.name}</strong>
-          </span>
-        </td>
-        <RowActions
-          name={project.name}
-          items={[
-            { label: "權限…", onSelect: () => edit({ kind: "project-permissions", project }) },
-            { label: "新增子 Project…", onSelect: () => edit({ kind: "new-project", parent: project }) },
-            { label: "改名…", onSelect: () => edit({ kind: "rename-project", project }) },
-            { label: "移動…", onSelect: () => edit({ kind: "move-project", project }) },
-            { label: "刪除…", danger: true, onSelect: () => edit({ kind: "delete-project", project }) },
-          ]}
-        />
-        <td>Project</td>
-        <td>{project.owner ?? "—"}</td>
-        <td className="hint">{project.content_permissions === "ManagedByOwner" ? "由擁有者管理" : "鎖定"}</td>
-      </tr>
-      {reports.map((report) => (
-        <tr key={report.id} className="report-row" data-report={report.id}>
-          <td className="name-cell" style={inner}>
-            <span className="name-wrap">
-              <Icon name="workbook" />
-              <span className="name-text">
-                <a href={`/w/${encodeURIComponent(report.id)}/views`}>{report.name}</a>{" "}
-                <span className="hint">第 {report.version} 版</span>
-              </span>
-            </span>
-          </td>
-          <RowActions
-            name={report.name}
-            items={[
-              { label: "權限…", onSelect: () => edit({ kind: "report-permissions", report }) },
-              { label: "改名／移動／擁有者…", onSelect: () => edit({ kind: "report", report }) },
-              { label: "刪除…", danger: true, onSelect: () => edit({ kind: "delete-report", report }) },
-            ]}
-          />
-          <td>報表</td>
-          <td>{report.owner}</td>
-          <td className="hint">{report.locked ? "依 Project" : `${report.rules.length} 筆`}</td>
-        </tr>
-      ))}
-      {workbooks.map((workbook) => (
-        <tr key={workbook.id} className="report-row" data-workbook={workbook.id}>
-          <td className="name-cell" style={inner}>
-            <span className="name-wrap">
-              <Icon name="workbook" />
-              <span className="name-text">
-                {workbook.name} <span className="hint">（Tableau 匯入，還沒發布）</span>
-              </span>
-            </span>
-          </td>
-          <RowActions
-            name={workbook.name}
-            items={[{ label: "權限…", onSelect: () => edit({ kind: "workbook-permissions", workbook }) }]}
-          />
-          <td>報表</td>
-          <td>{workbook.owner ?? "—"}</td>
-          <td className="hint">{workbook.locked ? "依 Project" : `${workbook.rules.length} 筆`}</td>
-        </tr>
-      ))}
-      {datasources.map((datasource) => (
-        <tr key={datasource.id} className="report-row" data-datasource={datasource.id}>
-          <td className="name-cell" style={inner}>
-            <span className="name-wrap">
-              <Icon name="datasource" />
-              <span className="name-text">
-                {datasource.name} <span className="hint">第 {datasource.version} 版</span>
-              </span>
-            </span>
-          </td>
-          <RowActions
-            name={datasource.name}
-            items={[
-              { label: "權限…", onSelect: () => edit({ kind: "datasource-permissions", datasource }) },
-              { label: "改名／移動／擁有者…", onSelect: () => edit({ kind: "datasource", datasource }) },
-              { label: "刪除…", danger: true, onSelect: () => edit({ kind: "delete-datasource", datasource }) },
-            ]}
-          />
-          <td>資料源</td>
-          <td>{datasource.owner}</td>
-          <td className="hint">{datasource.rules.length} 筆</td>
-        </tr>
-      ))}
-    </>
-  );
-}
-
-function DatasourceDialog({
-  site,
-  datasource,
-  onClose,
-  run,
-}: {
-  site: Site;
-  datasource: DatasourceItem;
-  onClose: () => void;
-  run: Run;
-}) {
-  const [name, setName] = useState(datasource.name);
-  const [project, setProject] = useState(datasource.project);
-  const [owner, setOwner] = useState(datasource.owner);
-  return (
-    <Modal title={`資料源「${datasource.name}」`} onClose={onClose}>
-      <label className="admin-field">
-        名稱
-        <input value={name} onChange={(e) => setName(e.target.value)} />
-      </label>
-      <label className="admin-field">
-        Project
-        <select value={project} onChange={(e) => setProject(e.target.value)}>
-          {site.projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.path}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="admin-field">
-        擁有者
-        <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-          {site.users.map((u) => (
-            <option key={`${u.domain ?? ""}\\${u.name}`} value={u.name}>
-              {u.full_name ? `${u.full_name}（${u.name}）` : u.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="primary"
-          onClick={() =>
-            void run(() => datasourceApi.update(datasource.id, { name, project, owner }), "已更新資料源").then(
-              (ok) => ok && onClose(),
-            )
-          }
-        >
-          儲存
-        </button>
-        <button type="button" onClick={onClose}>
-          取消
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function MoveProjectDialog({
-  site,
-  project,
-  onClose,
-  run,
-}: {
-  site: Site;
-  project: Project;
-  onClose: () => void;
-  run: Run;
-}) {
-  // 不能移到自己或自己底下的 Project
-  const inside = useMemo(() => {
-    const ids = new Set([project.id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const p of site.projects) {
-        if (p.parent && ids.has(p.parent) && !ids.has(p.id)) {
-          ids.add(p.id);
-          grew = true;
-        }
-      }
-    }
-    return ids;
-  }, [site.projects, project.id]);
-  const [parent, setParent] = useState(project.parent ?? "");
-  return (
-    <Modal title={`移動「${project.path}」`} onClose={onClose}>
-      <label className="admin-field">
-        上層 Project
-        <select value={parent} onChange={(e) => setParent(e.target.value)}>
-          <option value="">（最上層）</option>
-          {site.projects
-            .filter((p) => !inside.has(p.id))
-            .map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.path}
-              </option>
-            ))}
-        </select>
-      </label>
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="primary"
-          onClick={() => {
-            void run(() =>
-              adminApi.updateProject(project.id, {
-                parent: parent || null,
-                move: true,
-              }),
-            ).then((ok) => ok && onClose());
-          }}
-        >
-          移動
-        </button>
-        <button type="button" onClick={onClose}>
-          取消
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function ReportDialog({ site, report, onClose, run }: { site: Site; report: Report; onClose: () => void; run: Run }) {
-  const [name, setName] = useState(report.name);
-  const [project, setProject] = useState(report.project);
-  const [owner, setOwner] = useState(report.owner);
-  return (
-    <Modal title={`報表「${report.name}」`} onClose={onClose}>
-      <label className="admin-field">
-        名稱
-        <input value={name} onChange={(e) => setName(e.target.value)} />
-      </label>
-      <label className="admin-field">
-        Project
-        <select value={project} onChange={(e) => setProject(e.target.value)}>
-          {site.projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.path}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="admin-field">
-        擁有者
-        <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-          {site.users.map((u) => (
-            <option key={`${u.domain ?? ""}\\${u.name}`} value={u.name}>
-              {u.full_name ? `${u.full_name}（${u.name}）` : u.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="dialog-actions">
-        <button
-          type="button"
-          className="primary"
-          onClick={() => {
-            void run(() => adminApi.updateReport(report.id, { name, project, owner }), "已更新報表").then(
-              (ok) => ok && onClose(),
-            );
-          }}
-        >
-          儲存
-        </button>
-        <button type="button" onClick={onClose}>
-          取消
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function ProjectPermissionsDialog({
+export function ProjectPermissionsDialog({
   site,
   project,
   onClose,
@@ -903,7 +441,6 @@ function ProjectPermissionsDialog({
   const [rules, setRules] = useState(project.rules);
   const [defaults, setDefaults] = useState(project.workbook_defaults);
   const [mode, setMode] = useState(project.content_permissions);
-  const [owner, setOwner] = useState(project.owner ?? "");
   // Tableau 的 Project 權限對話框：上面一排內容類型的分頁，每個分頁是那一類內容的權限規則
   const [kind, setKind] = useState<"project" | "workbook">("project");
   const kinds: ["project" | "workbook", string, number][] = [
@@ -913,17 +450,6 @@ function ProjectPermissionsDialog({
   return (
     <Modal title={`「${project.path}」的權限`} onClose={onClose} wide>
       <div className="field-grid">
-        <label className="admin-field">
-          擁有者
-          <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-            <option value="">（沒有）</option>
-            {site.users.map((u) => (
-              <option key={`${u.domain ?? ""}\\${u.name}`} value={u.name}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-        </label>
         <label className="admin-field">
           報表的權限
           <select value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -965,12 +491,7 @@ function ProjectPermissionsDialog({
           type="button"
           className="primary"
           onClick={() => {
-            const body: Record<string, unknown> = {
-              rules,
-              workbook_defaults: defaults,
-              content_permissions: mode,
-            };
-            if (owner) body.owner = owner;
+            const body = { rules, workbook_defaults: defaults, content_permissions: mode };
             void run(() => adminApi.updateProject(project.id, body), "已更新權限").then((ok) => ok && onClose());
           }}
         >
@@ -984,7 +505,7 @@ function ProjectPermissionsDialog({
   );
 }
 
-function WorkbookPermissionsDialog({
+export function WorkbookPermissionsDialog({
   site,
   workbook,
   onClose,
@@ -1035,7 +556,7 @@ function WorkbookPermissionsDialog({
   );
 }
 
-/** 權限的對象可以選的使用者與群組（站台管理是整個站台的資料；報表頁的「管理」只有名稱）。 */
+/** 權限的對象可以選的使用者與群組（站台管理員拿到的是整個站台的資料；其他人設定自己報表的權限時只有名稱）。 */
 export interface Grantees {
   users: Pick<SiteUser, "name" | "domain" | "full_name">[];
   groups: Pick<Group, "name">[];
@@ -1184,7 +705,7 @@ const DATASOURCE_TEMPLATES: [string, string[]][] = [
   ["發布", ["Read", "Connect", "ExportXml", "Write"]],
   ["管理", ["Read", "Connect", "ExportXml", "Write", "Delete", "ChangePermissions"]],
 ];
-const DATASOURCE_CAPABILITIES: Record<string, string> = {
+export const DATASOURCE_CAPABILITIES: Record<string, string> = {
   Read: "檢視",
   Connect: "連線",
   ExportXml: "下載",

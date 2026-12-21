@@ -739,7 +739,7 @@ export function VersionsButton({ workbook }: { workbook: string }) {
   );
 }
 
-function VersionsDialog({
+export function VersionsDialog({
   detail,
   onClose,
   onRestored,

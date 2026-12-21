@@ -222,7 +222,7 @@ function SitePage({ route, me, search }: { route: Route; me: Me; search: string 
     ) : route.page === "subscriptions" ? (
       <MySubscriptionsPage />
     ) : (
-      <DatasourcesPage />
+      <DatasourcesPage me={me} />
     );
   // 桌面版沒有這個外框（平常也走不到這幾頁）
   if (me.mode === "desktop") return <main className="home admin">{page}</main>;

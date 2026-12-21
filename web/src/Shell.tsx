@@ -11,9 +11,8 @@ import type { Me } from "./types";
  * 管理的區域——可以收合；上方是搜尋與登入的人。檢視器（開著一個 view）與編輯器不在這個外框裡。
  */
 
-/** 導覽列上管理的區域（只有站台管理員看得到）；名稱與順序照 Tableau Server，「內容與權限」是平台自己的。 */
+/** 導覽列上管理的區域（只有站台管理員看得到）；名稱與順序照 Tableau Server。Project、報表與權限在探索裡管理。 */
 export const ADMIN_NAV: [string, string, IconName][] = [
-  ["content", "內容與權限", "project"],
   ["users", "使用者", "users"],
   ["groups", "群組", "groups"],
   ["schedules", "排程", "schedules"],

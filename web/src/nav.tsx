@@ -45,6 +45,16 @@ export function projectTrail(projects: ProjectInfo[], id: string | null | undefi
   return trail;
 }
 
+/** 以瀏覽器的下載開啟一個網址（選單的項目是按鈕，不是連結）。 */
+export function download(url: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export const APP_TITLE = "Tableau 移轉檢視器";
 
 /**
