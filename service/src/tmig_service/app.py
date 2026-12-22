@@ -914,11 +914,14 @@ def create_app(
     @app.get("/api/home/projects")
     def home_projects(user: User) -> list[dict[str, Any]]:
         """探索依 Project 瀏覽（發布用的 Project 清單是 /api/projects，見 tmig_service.publishing）：登入者看得到的
-        報表所在的 Project 與它們的上層（上層在前），附擁有者。站台管理員看得到全部的 Project（沒有報表的也要能
-        管理）；其他人看不到沒有報表的 Project（Tableau 依 Project 本身的權限列出，這裡沒有另外判斷 Project 的
-        檢視權限）。"""
+        報表所在的 Project 與它們的上層（上層在前），附擁有者。站台管理員看得到全部的 Project，Project 的
+        負責人（擁有者與 Project Leader）看得到自己負責的——沒有報表的也要能管理；其他人看不到沒有報表的
+        Project（Tableau 依 Project 本身的權限列出，這裡沒有另外判斷 Project 的檢視權限）。"""
         everything = user is not None and (user.site_role or "") in ADMIN_ROLES
         used: set[str] = set()
+        permissions = rights.permissions
+        if user is not None and permissions is not None and not everything:
+            used.update(p.id for p in permissions.projects if permissions.leads(user, p.id))
         for name in workspace.names():
             loaded = workspace.get(name)
             if not grant_for(loaded, user).allowed:

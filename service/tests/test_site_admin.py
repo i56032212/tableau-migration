@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -496,6 +497,167 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
         "report.update",
         "report.delete",
     }
+
+
+def test_project_owner_and_leader_manage_their_projects(tmp_path: Path) -> None:
+    """Project 的擁有者與 Project Leader 管理自己的 Project（Tableau 的「Manage Permissions with Projects」）：
+    改名、移動、設權限、在裡面新增 Project、刪除巢狀的 Project；最上層的只有站台管理員能新增與刪除，
+    換擁有者只有現在的擁有者與站台管理員，站台角色不能發布的人不算負責人。"""
+    app = make_app(tmp_path)
+    amy, bob, carol = login(app, "amy"), login(app, "bob"), login(app, "carol")
+    assert (
+        amy.post(
+            "/api/admin/users",
+            json={"name": "dan", "site_role": "ExplorerCanPublish", "groups": []},
+        ).status_code
+        == 201
+    )
+    dan = login(app, "dan")
+    nothing = dict.fromkeys(("rename", "move", "owner", "permissions", "delete", "create"), False)
+    everything = dict.fromkeys(nothing, True)
+
+    def create(client: TestClient, name: str, parent: str | None, **more: str) -> dict[str, Any]:
+        made = client.post("/api/admin/projects", json={"name": name, "parent": parent, **more})
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    def patch(client: TestClient, project: str, **body: Any) -> Any:
+        return client.patch(f"/api/admin/projects/{project}", json=body)
+
+    # 擁有者要能發布：Viewer 不能擁有 Project（管理員指定時也一樣）
+    refused = amy.post(
+        "/api/admin/projects", json={"name": "華北", "parent": "p-sales", "owner": "bob"}
+    )
+    assert refused.status_code == 422 and "Viewer" in refused.json()["detail"]
+    north = create(amy, "華北", "p-sales", owner="carol")["id"]
+    finance = create(amy, "Finance", None, owner="carol")["id"]
+    assert patch(amy, finance, owner="bob").status_code == 422
+
+    # 站台管理員什麼都能做，也能新增最上層的 Project；沒有登入、沒有負責的 Project 的人什麼都沒有
+    listed = amy.get("/api/manage/projects").json()
+    assert listed["top"] is True and set(listed["projects"]) == {
+        "default",
+        "p-sales",
+        north,
+        finance,
+    }
+    assert listed["projects"][north] == {
+        "can": everything,
+        "parent": "p-sales",
+        "path": "Sales / 華北",
+    }
+    assert dan.get("/api/manage/projects").json() == {"top": False, "projects": {}}
+    assert TestClient(app).get("/api/manage/projects").status_code == 401
+    assert dan.get(f"/api/projects/{north}/manage").json() == {"can": nothing}
+    assert carol.get("/api/projects/nope/manage").status_code == 404
+
+    # 擁有者：巢狀的 Project 全部可以，最上層的不能刪除；不能新增最上層的 Project
+    mine = carol.get("/api/manage/projects").json()
+    assert mine["top"] is False and set(mine["projects"]) == {north, finance}
+    assert mine["projects"][north]["can"] == everything
+    assert mine["projects"][finance]["can"] == {**everything, "delete": False}
+    detail = carol.get(f"/api/projects/{north}/manage").json()
+    assert (detail["path"], detail["owner"], detail["parent"]) == (
+        "Sales / 華北",
+        "carol",
+        "p-sales",
+    )
+    # 可以移去的：自己負責的、不在它自己裡面的；非管理員不能移到最上層
+    assert detail["targets"] == [{"id": finance, "path": "Finance"}] and detail["top"] is False
+    # 可以當擁有者的：站台角色能發布的（bob 是 Viewer），只有名稱
+    assert [u["name"] for u in detail["owners"]] == ["amy", "carol", "dan"]
+    assert set(detail["owners"][0]) == {"name", "domain", "full_name"}
+    assert [u["name"] for u in detail["users"]] == ["amy", "bob", "carol", "dan"]
+    assert [g["name"] for g in detail["groups"]] == ["Sales"]
+    assert "ProjectLeader" in detail["project_capabilities"]
+    assert "Read" in detail["workbook_capabilities"]
+    assert detail["content_permissions"] in detail["modes"] and detail["managed_by"] is None
+    assert detail["workbook_defaults"][0]["grantee"]["name"] == "Sales"  # 沿用上層的
+
+    # 在自己的 Project 裡新增：擁有者是自己；別人的 Project 與最上層不行
+    area = create(carol, "一區", north)
+    assert (area["path"], area["owner"]) == ("Sales / 華北 / 一區", "carol")
+    area = area["id"]
+    for body in (
+        {"name": "最上層", "parent": None},
+        {"name": "別人的", "parent": "p-sales"},
+        {"name": "給別人", "parent": north, "owner": "dan"},
+    ):
+        assert carol.post("/api/admin/projects", json=body).status_code == 403, body
+    assert dan.post("/api/admin/projects", json={"name": "x", "parent": north}).status_code == 403
+
+    # 改名、設權限（把 dan 設成 Project Leader、bob 也設）；別人的 Project 不行
+    assert patch(carol, north, name="North").json()["path"] == "Sales / North"
+    assert patch(carol, "p-sales", name="x").status_code == 403
+    assert patch(carol, "p-sales").status_code == 403  # 什麼都沒改也不給別人的 Project 的資料
+    assert patch(dan, north, name="x").status_code == 403
+    leaders = [
+        {"grantee": {"kind": "user", "name": name}, "capabilities": {"ProjectLeader": "Allow"}}
+        for name in ("dan", "bob")
+    ]
+    assert patch(carol, north, rules=leaders).status_code == 200
+
+    # Project Leader：負責人的身分往下套用到巢狀的 Project；不能換擁有者
+    led = dan.get("/api/manage/projects").json()["projects"]
+    assert set(led) == {north, area}
+    # 沒有別的地方可以移去（負責的只有 North 與它裡面的）就沒有「移動」
+    assert led[north]["can"] == {**everything, "owner": False, "move": False}
+    assert led[area]["can"] == {**everything, "owner": False, "move": False}
+    assert "owners" not in dan.get(f"/api/projects/{north}/manage").json()
+    assert patch(dan, north, owner="dan").status_code == 403
+    assert patch(dan, area, name="第一區").json()["path"] == "Sales / North / 第一區"
+    # 站台角色不能發布的 Project Leader（bob 是 Viewer）不能管理，但看得到這個 Project
+    assert bob.get("/api/manage/projects").json() == {"top": False, "projects": {}}
+    assert patch(bob, north, name="x").status_code == 403
+    assert bob.delete(f"/api/admin/projects/{area}").status_code == 403
+    assert north in [p["id"] for p in bob.get("/api/home/projects").json()]
+    # 負責人在探索看得到自己負責的 Project（沒有報表的也是）與它們的上層
+    assert [p["path"] for p in dan.get("/api/home/projects").json()] == [
+        "Sales",
+        "Sales / North",
+        "Sales / North / 第一區",
+    ]
+    assert finance in [p["id"] for p in carol.get("/api/home/projects").json()]
+
+    # 移動：要是來源與目的地的負責人；非管理員不能移到最上層，也不能移進自己裡面
+    assert patch(dan, area, parent=finance, move=True).status_code == 403
+    assert patch(carol, north, parent=None, move=True).status_code == 403
+    assert patch(carol, north, parent="p-sales", move=True).status_code == 200  # 原地：沒有移動
+    assert patch(carol, north, parent="default", move=True).status_code == 403
+    assert patch(carol, north, parent=area, move=True).status_code == 422
+    moved = patch(carol, north, parent=finance, move=True)
+    assert moved.status_code == 200 and moved.json()["path"] == "Finance / North"
+
+    # 上層鎖定權限（含巢狀的 Project）：巢狀 Project 的權限要在上層設定
+    assert patch(carol, finance, content_permissions="LockedToProject").status_code == 200
+    locked = patch(carol, north, rules=[])
+    assert locked.status_code == 409 and "Finance" in locked.json()["detail"]
+    assert carol.get(f"/api/projects/{north}/manage").json()["managed_by"] == {
+        "id": finance,
+        "path": "Finance",
+    }
+    assert patch(carol, finance, content_permissions="ManagedByOwner").status_code == 200
+
+    # 刪除：巢狀的可以，最上層的只有站台管理員
+    assert dan.delete(f"/api/admin/projects/{area}").status_code == 204
+    top = carol.delete(f"/api/admin/projects/{finance}")
+    assert top.status_code == 403 and "最上層" in top.json()["detail"]
+
+    # 換擁有者：現在的擁有者可以（交出去之後就不能管理了），新的擁有者要能發布
+    assert patch(carol, north, owner="bob").status_code == 422
+    assert patch(carol, north, owner="dan").json()["owner"] == "dan"
+    assert (
+        carol.get(f"/api/projects/{north}/manage").json()["can"]["owner"] is False
+    )  # 還是上層的擁有者
+    assert patch(carol, north, owner="carol").status_code == 403
+    assert dan.get(f"/api/projects/{north}/manage").json()["can"]["owner"] is True
+    # 修改紀錄記下是誰做的
+    latest = amy.get("/api/admin/changes").json()[0]
+    assert (latest["user"], latest["action"], latest["target"]) == (
+        "carol",
+        "project.update",
+        north,
+    )
 
 
 def test_effective_permissions_and_user_details(tmp_path: Path, package: Path) -> None:

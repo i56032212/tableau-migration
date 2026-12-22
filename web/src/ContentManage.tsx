@@ -3,6 +3,7 @@ import {
   adminApi,
   type Effective,
   PermissionsDialog,
+  type ProjectPermissions,
   ProjectPermissionsDialog,
   type Rule,
   type Site,
@@ -22,7 +23,9 @@ import type { Me, ReportDetail } from "./types";
  *
  * - 報表：擁有者、Project 的負責人、有對應能力的人與站台管理員（GET /api/manage/reports）；做動作要用的清單
  *   （可以移去的 Project、站台的使用者與群組、權限規則）在開啟動作時才讀（GET /api/reports/<報表>/manage）
- * - Project 與還沒發布的 Tableau workbook：站台管理員（GET /api/admin/site）
+ * - Project：站台管理員，以及 Project 的負責人（擁有者與 Project Leader）對自己負責的（GET /api/manage/projects、
+ *   GET /api/projects/<Project>/manage）；最上層的 Project 只有站台管理員能新增與刪除
+ * - 還沒發布的 Tableau workbook：站台管理員（GET /api/admin/site）
  *
  * 什麼都不能做的人看不到這些選單。
  */
@@ -47,6 +50,28 @@ export interface Change {
   ok: boolean;
 }
 
+/** Project 能做的事：多了在裡面新增 Project。 */
+type ProjectCan = Can & { create: boolean };
+/** 登入者能管理的 Project（parent、path：排刪除的順序、寫對話框的標題）與能不能新增最上層的 Project。 */
+interface Projects {
+  top: boolean;
+  projects: Record<string, { can: ProjectCan; parent: string | null; path: string }>;
+}
+const NO_PROJECTS: Projects = { top: false, projects: {} };
+type Person = { name: string; domain: string | null; full_name: string | null };
+
+/** 做一個管理動作要用的 Project 資料（只有能做的那幾件事用得到的欄位）。 */
+interface ManageProject extends Partial<ProjectPermissions> {
+  can: ProjectCan;
+  parent?: string | null;
+  owner?: string | null;
+  /** 可以移進去的 Project（登入者負責的、不在它自己裡面的）；top：可以移到最上層（站台管理員） */
+  targets?: { id: string; path: string }[];
+  top?: boolean;
+  /** 可以當擁有者的使用者（站台角色能發布） */
+  owners?: Person[];
+}
+
 /** 做一個管理動作要用的報表資料（只有能做的那幾件事用得到的欄位）。 */
 interface Manage {
   can: Can;
@@ -58,7 +83,7 @@ interface Manage {
   rules?: Rule[];
   /** 可以移去的 Project（能發布到那裡的） */
   projects?: { id: string; path: string }[];
-  users?: { name: string; domain: string | null; full_name: string | null }[];
+  users?: Person[];
   groups?: { name: string }[];
   capabilities?: Record<string, string>;
 }
@@ -68,6 +93,8 @@ const path = (report: string) => encodeURIComponent(report);
 const manageApi = {
   all: () => request<Record<string, Can>>("/api/manage/reports"),
   get: (report: string) => request<Manage>(`/api/reports/${path(report)}/manage`),
+  projects: () => request<Projects>("/api/manage/projects"),
+  project: (project: string) => request<ManageProject>(`/api/projects/${path(project)}/manage`),
   update: (report: string, patch: Record<string, unknown>) =>
     request<unknown>(`/api/admin/reports/${path(report)}`, { method: "PATCH", ...body(patch) }),
   remove: (report: string) => request<void>(`/api/admin/reports/${path(report)}`, { method: "DELETE" }),
@@ -89,7 +116,6 @@ const ACTIONS: [Action, string][] = [
   ["owner", "變更擁有者…"],
   ["delete", "刪除…"],
 ];
-const EVERYTHING: Can = { rename: true, move: true, permissions: true, owner: true, delete: true };
 const PERMISSIONS_ONLY: Can = { rename: false, move: false, permissions: true, owner: false, delete: false };
 
 type Dialog =
@@ -99,7 +125,7 @@ type Dialog =
   | { kind: "versions"; report: Target };
 
 export interface ContentManage {
-  /** 站台的資料（站台管理員才有）：Project 的權限與擁有者、還沒發布的 Tableau workbook */
+  /** 站台的資料（站台管理員才有）：還沒發布的 Tableau workbook 與它們的權限 */
   site: Site | null;
   /** 登入者對這一項能做的管理動作；什麼都不能做時為 null */
   can: (target: Target) => Can | null;
@@ -130,6 +156,7 @@ export function useContentManage({
   const admin = !!me.user?.admin;
   const [site, setSite] = useState<Site | null>(null);
   const [reports, setReports] = useState<Record<string, Can>>({});
+  const [projects, setProjects] = useState<Projects>(NO_PROJECTS);
   const [publishable, setPublishable] = useState<{ id: string; path: string }[]>([]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -141,6 +168,10 @@ export function useContentManage({
       .all()
       .then(setReports)
       .catch(() => setReports({}));
+    manageApi
+      .projects()
+      .then(setProjects)
+      .catch(() => setProjects(NO_PROJECTS));
     if (admin)
       adminApi
         .site()
@@ -183,9 +214,8 @@ export function useContentManage({
 
   const can = (target: Target): Can | null => {
     if (target.kind === "report") return reports[target.id] ?? null;
-    if (!site) return null;
-    if (target.kind === "project") return site.projects.some((p) => p.id === target.id) ? EVERYTHING : null;
-    return site.workbooks.some((w) => w.id === target.id) ? PERMISSIONS_ONLY : null;
+    if (target.kind === "project") return projects.projects[target.id]?.can ?? null;
+    return site?.workbooks.some((w) => w.id === target.id) ? PERMISSIONS_ONLY : null;
   };
   const open = (action: Action, targets: Target[]) => () => {
     clear();
@@ -227,8 +257,10 @@ export function useContentManage({
         onSelect: open(action, targets),
       };
     });
+  // 最上層的 Project 只有站台管理員能新增；Project 裡面的，它的負責人也可以
+  const creatable = (parent: string | null) => (parent ? !!projects.projects[parent]?.can.create : projects.top);
   const newItems = (parent: string | null): MenuItem[] => [
-    ...(site ? [{ label: "Project…", onSelect: () => setDialog({ kind: "new-project", parent }) }] : []),
+    ...(creatable(parent) ? [{ label: "Project…", onSelect: () => setDialog({ kind: "new-project", parent }) }] : []),
     ...(datasources && publishable.length > 0
       ? [{ label: "發布資料源…", onSelect: () => setDialog({ kind: "publish-datasource" }) }]
       : []),
@@ -256,13 +288,15 @@ export function useContentManage({
         action={action}
         targets={targets}
         site={site}
+        parents={(id) => projects.projects[id]?.parent}
+        admin={admin}
         username={me.user?.username ?? ""}
         run={(work, done) => run(work, done, { action, targets })}
         onClose={close}
       />
     );
   } else if (dialog?.kind === "new-project") {
-    const parent = site?.projects.find((p) => p.id === dialog.parent);
+    const parent = dialog.parent ? projects.projects[dialog.parent] : undefined;
     shown = (
       <PromptDialog
         title={parent ? `在「${parent.path}」中新增 Project` : "新增 Project"}
@@ -330,61 +364,64 @@ function Versions({ report, onClose, onRestored }: { report: string; onClose: ()
 /** 移到最上層（沒有上層 Project）：下拉選單裡的值不能是空的。 */
 const TOP = "#top";
 
-/** 這幾個 Project 與它們底下的每一層（Project 不能移到自己裡面）。 */
-function within(projects: Site["projects"], roots: string[]): Set<string> {
-  const ids = new Set(roots);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const p of projects) {
-      if (p.parent && ids.has(p.parent) && !ids.has(p.id)) {
-        ids.add(p.id);
-        grew = true;
-      }
-    }
-  }
-  return ids;
-}
-
 /** 一個動作的對話框：對一個或多個項目（Project 與報表可以一起選）。 */
 function ActionDialog({
   action,
   targets,
   site,
+  parents,
+  admin,
   username,
   run,
   onClose,
 }: {
   action: Action;
   targets: Target[];
+  /** 站台的資料（站台管理員才有）：還沒發布的 Tableau workbook 的權限 */
   site: Site | null;
+  /** 登入者能管理的 Project 的上層（排刪除的順序） */
+  parents: (id: string) => string | null | undefined;
+  admin: boolean;
   username: string;
   run: (work: () => Promise<unknown>, done: string) => Promise<boolean>;
   onClose: () => void;
 }) {
   const reports = targets.filter((t) => t.kind === "report");
   const projects = targets.filter((t) => t.kind === "project");
-  // 報表：移動、換擁有者、設權限要用的資料（可以移去的 Project、站台的使用者與群組、權限規則）
-  const needed = action === "move" || action === "owner" || action === "permissions" ? reports : [];
-  const ids = needed.map((t) => t.id).join("\n");
-  const [info, setInfo] = useState<Record<string, Manage> | null>(ids ? null : {});
+  // 移動、換擁有者、設權限要用的資料（可以移去的 Project、可以選的使用者與群組、權限規則）：開啟時才讀
+  const needed = action === "move" || action === "owner" || action === "permissions";
+  const reportIds = (needed ? reports : []).map((t) => t.id).join("\n");
+  const projectIds = (needed ? projects : []).map((t) => t.id).join("\n");
+  const [loaded, setLoaded] = useState<{
+    reports: Record<string, Manage>;
+    projects: Record<string, ManageProject>;
+  } | null>(reportIds || projectIds ? null : { reports: {}, projects: {} });
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
-    if (!ids) return;
-    const list = ids.split("\n");
-    Promise.all(list.map((id) => manageApi.get(id)))
-      .then((found) => setInfo(Object.fromEntries(list.map((id, index) => [id, found[index]]))))
+    if (!reportIds && !projectIds) return;
+    const wanted = { reports: reportIds ? reportIds.split("\n") : [], projects: projectIds ? projectIds.split("\n") : [] };
+    Promise.all([
+      Promise.all(wanted.reports.map((id) => manageApi.get(id))),
+      Promise.all(wanted.projects.map((id) => manageApi.project(id))),
+    ])
+      .then(([foundReports, foundProjects]) =>
+        setLoaded({
+          reports: Object.fromEntries(wanted.reports.map((id, index) => [id, foundReports[index]])),
+          projects: Object.fromEntries(wanted.projects.map((id, index) => [id, foundProjects[index]])),
+        }),
+      )
       .catch((e: Error) => setFailure(e.message));
-  }, [ids]);
+  }, [reportIds, projectIds]);
   const single = targets.length === 1 ? targets[0] : null;
   const count = `選取的 ${targets.length} 個項目`;
-  if (!info)
+  if (!loaded)
     return (
       <Modal title={single ? `「${single.name}」` : count} onClose={onClose}>
         {failure ? <p className="error">{failure}</p> : <p>載入中…</p>}
       </Modal>
     );
-  const project = (id: string) => site?.projects.find((p) => p.id === id);
+  const info = loaded.reports;
+  const project = (id: string): ManageProject | undefined => loaded.projects[id];
   const update = (target: Target, patch: Record<string, unknown>) =>
     target.kind === "project" ? adminApi.updateProject(target.id, patch) : manageApi.update(target.id, patch);
   /** 對每一個項目依序做；其中一個失敗就停下來，錯誤訊息帶上是哪一個。 */
@@ -414,19 +451,16 @@ function ActionDialog({
           ? allowed.map((p) => ({ value: p.id, label: p.path }))
           : options.filter((o) => allowed.some((p) => p.id === o.value));
     }
-    if (projects.length > 0 && site) {
-      const inside = within(
-        site.projects,
-        projects.map((p) => p.id),
-      );
-      const outside = site.projects
-        .filter((p) => !inside.has(p.id))
-        .map((p) => ({ value: p.id, label: p.path }))
-        .sort((a, b) => a.label.localeCompare(b.label, "zh-Hant"));
-      options =
-        options === null
-          ? [{ value: TOP, label: "（最上層）" }, ...outside]
-          : options.filter((o) => outside.some((p) => p.value === o.value));
+    // Project：每一個都能移進去的（不在它自己裡面；不是站台管理員時只有自己負責的，也不能移到最上層）
+    for (const target of projects) {
+      const found = project(target.id);
+      const allowed = [
+        ...(found?.top ? [{ value: TOP, label: "（最上層）" }] : []),
+        ...(found?.targets ?? [])
+          .map((p) => ({ value: p.id, label: p.path }))
+          .sort((a, b) => a.label.localeCompare(b.label, "zh-Hant")),
+      ];
+      options = options === null ? allowed : options.filter((o) => allowed.some((p) => p.value === o.value));
     }
     const moving = single?.kind === "project" ? project(single.id) : undefined;
     const hint =
@@ -434,7 +468,7 @@ function ActionDialog({
         ? `目前在「${info[single.id]?.project_path ?? ""}」。只列出你可以發布的 Project。`
         : reports.length > 0
           ? "只列出選取的每一份報表都可以移去的 Project。"
-          : "Project 連同裡面的報表與下層的 Project 一起移動。";
+          : `Project 連同裡面的報表與下層的 Project 一起移動。${admin ? "" : "只列出你負責的 Project。"}`;
     return (
       <ChoiceDialog
         title={`移動${single ? `「${single.name}」` : count}`}
@@ -459,20 +493,27 @@ function ActionDialog({
   }
 
   if (action === "owner") {
-    const users = site?.users ?? (reports.length > 0 ? info[reports[0].id]?.users : undefined) ?? [];
+    // Project 的擁有者要能發布（Tableau：Explorer (can publish)、Creator 或管理員）：選了 Project 時只列這些人
+    const users =
+      (projects.length > 0 ? project(projects[0].id)?.owners : info[reports[0]?.id ?? ""]?.users) ?? [];
     const current = single
       ? ((single.kind === "project" ? project(single.id)?.owner : info[single.id]?.owner) ?? "")
       : "";
-    const mine = single?.kind === "report" && current.toLowerCase() === username.toLowerCase();
+    const mine = !!single && current.toLowerCase() === username.toLowerCase();
+    const hints = [
+      projects.length > 0 ? "只列出可以擁有 Project 的使用者（站台角色能發布）。" : "",
+      mine && single?.kind === "report"
+        ? "交給別人之後，你不再是這份報表的擁有者：除非另外有權限，之後就不能在這裡管理它。"
+        : "",
+      mine && single?.kind === "project" && !admin
+        ? "交給別人之後，你不再是這個 Project 的擁有者：除非你也是它或上層的負責人，之後就不能在這裡管理它。"
+        : "",
+    ].filter(Boolean);
     return (
       <ChoiceDialog
         title={single ? `變更「${single.name}」的擁有者` : `變更${count}的擁有者`}
         label="新的擁有者"
-        hint={
-          mine
-            ? "交給別人之後，你不再是這份報表的擁有者：除非另外有權限，之後就不能在這裡管理它。"
-            : undefined
-        }
+        hint={hints.join("") || undefined}
         options={users
           .filter((u) => !single || u.name.toLowerCase() !== current.toLowerCase())
           .map((u) => ({ value: u.name, label: u.full_name ? `${u.full_name}（${u.name}）` : u.name }))}
@@ -484,12 +525,11 @@ function ActionDialog({
   }
 
   if (action === "permissions" && single) {
-    const found = project(single.id);
-    if (single.kind === "project" && site && found)
+    const found = single.kind === "project" ? project(single.id) : undefined;
+    if (found?.rules && found.project_capabilities)
       return (
         <ProjectPermissionsDialog
-          site={site}
-          project={found}
+          project={found as ProjectPermissions}
           onClose={onClose}
           run={(work, done) => run(work, done ?? "已更新權限")}
         />
@@ -523,7 +563,7 @@ function ActionDialog({
   if (action === "delete") {
     // 先刪報表、再刪 Project（下層的先刪）：同時選了 Project 與它裡面的內容時才刪得掉
     const depth = (id: string): number => {
-      const parent = project(id)?.parent;
+      const parent = parents(id);
       return parent ? depth(parent) + 1 : 0;
     };
     const ordered = [...reports, ...[...projects].sort((a, b) => depth(b.id) - depth(a.id))];

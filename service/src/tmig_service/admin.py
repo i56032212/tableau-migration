@@ -1,7 +1,8 @@
 """站台管理（Tableau 下線後在新平台上管理 Project、報表、使用者、群組與權限）的 API。
 
 - ``GET    /api/admin/site``：站台的全部資料與畫面需要的選項（站台角色、能力的名稱）
-- ``POST   /api/admin/projects``、``PATCH /api/admin/projects/{id}``、``DELETE /api/admin/projects/{id}``
+- ``POST   /api/admin/projects``、``PATCH /api/admin/projects/{id}``、``DELETE /api/admin/projects/{id}``：
+  站台管理員，以及 Project 的負責人對自己的 Project（見下面）
 - ``POST   /api/admin/users``、``PATCH /api/admin/users/{name}?domain=``、``DELETE /api/admin/users/{name}?domain=``
 - ``POST   /api/admin/groups``、``PATCH /api/admin/groups/{name}``、``DELETE /api/admin/groups/{name}``
 - ``PATCH  /api/admin/reports/{id}``：報表庫的報表改名、移到其他 Project、換擁有者、設定權限
@@ -9,11 +10,16 @@
 - ``PATCH  /api/admin/workbooks/{id}``：Tableau 匯入的 workbook（移轉的報表）的擁有者、Project 與權限
 - ``GET    /api/reports/{id}/manage``：登入者對一份報表能做的事，與做這些事要用的清單
 - ``GET    /api/manage/reports``：登入者對報表庫裡每一份報表能做的事（探索的清單每一列的動作選單）
+- ``GET    /api/manage/projects``、``GET /api/projects/{id}/manage``：同上，Project 的
 - ``GET    /api/admin/changes``：修改紀錄
 
 站台管理員（站台角色為 SiteAdministrator*、ServerAdministrator）可以使用全部；報表的擁有者、所在 Project
 （與上層）的擁有者與 Project Leader，以及有「設定權限」（ChangePermissions）的人可以設定報表的權限，
 有「刪除」（Delete）的人可以刪除報表（與 Tableau 相同；Project 鎖定權限時只能在 Project 上設定）。
+
+Project 的負責人（Project 或上層的擁有者與 Project Leader；站台角色要能發布）可以管理自己的 Project：改名、
+移動、設權限、在裡面新增 Project、刪除巢狀的 Project。最上層的 Project 只有站台管理員能新增與刪除，
+換擁有者只有現在的擁有者與站台管理員（Tableau 的「Manage Permissions with Projects」）。
 
 規則（rules）的寫法與 Tableau 匯出的權限相同：``[{"grantee": {"kind": "group", "name": "Sales"},
 "capabilities": {"Read": "Allow", "ExportData": "Deny"}}]``；沒寫的能力為「未設定」。
@@ -29,7 +35,13 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from tmig.access.directory import DirectoryUser
-from tmig.access.permissions import ADMIN_ROLES, ProjectEntry, Rule, decide
+from tmig.access.permissions import (
+    ADMIN_ROLES,
+    PUBLISH_ROLES,
+    Permissions,
+    ProjectEntry,
+    Rule,
+)
 from tmig.planner.identity import Identity
 from tmig_service.access import Rights
 from tmig_service.site import (
@@ -49,6 +61,8 @@ from tmig_service.store import ReportRecord, ReportStore
 NAME_LIMIT = 255
 ACTIONS = ("rename", "move", "owner", "permissions", "delete")
 """報表的管理動作（報表頁與探索清單的動作選單）。"""
+PROJECT_ACTIONS = (*ACTIONS, "create")
+"""Project 的管理動作；create 是在裡面新增 Project。"""
 CAPABILITY = re.compile(r"^[A-Za-z]{1,64}$")
 _EMAIL_PART = r"[^@\s<>()\[\],;:\\\"]+"
 EMAIL = re.compile(rf"{_EMAIL_PART}@(?!\.)(?:{_EMAIL_PART})(?<!\.)")
@@ -323,15 +337,96 @@ def admin_router(
 
     # ------------------------------------------------------------ Project
 
+    def publisher(user: Identity) -> bool:
+        """站台角色能不能管理 Project：Tableau 的 Project 擁有者要是 Explorer (can publish) 以上，Project Leader
+        也要這些角色才有全部的能力。沒有站台角色的資料時不擋（與發布相同，見 Permissions.publish_access）。"""
+        return user.site_role is None or user.site_role in PUBLISH_ROLES
+
+    def led(permissions: Permissions, user: Identity) -> set[str]:
+        """登入者負責的 Project：自己或上層的擁有者或 Project Leader，而且站台角色能發布；站台管理員是全部。"""
+        if is_admin(user):
+            return {p.id for p in permissions.projects}
+        if not publisher(user):
+            return set()
+        return {p.id for p in permissions.projects if permissions.leads(user, p.id)}
+
+    def project_actions(user: Identity, project: ProjectEntry, mine: set[str]) -> dict[str, bool]:
+        """登入者對一個 Project 能做的事（mine：他負責的 Project，見 led）。依 Tableau 的「Manage Permissions
+        with Projects」：負責人可以改名、移動、設權限、在裡面新增 Project、刪除巢狀的 Project；最上層的 Project
+        只有站台管理員能新增與刪除；換擁有者只有現在的擁有者與站台管理員（Project Leader 不行）。"""
+        if is_admin(user):
+            return dict.fromkeys(PROJECT_ACTIONS, True)
+        manager = project.id in mine
+        return {
+            "rename": manager,
+            "move": manager,
+            "owner": manager and (project.owner or "").casefold() == user.username.casefold(),
+            "permissions": manager,
+            "delete": manager and project.parent is not None,
+            "create": manager,
+        }
+
+    def move_targets(
+        permissions: Permissions, project: ProjectEntry, mine: set[str]
+    ) -> list[ProjectEntry]:
+        """可以把這個 Project 移進去的 Project：登入者負責的（站台管理員是全部），而且不在它自己裡面。
+        Tableau 的文件沒有寫明移動 Project 要目的地的什麼權限：推定與在目的地新增 Project 相同（要是負責人）。"""
+        children: dict[str, list[str]] = {}
+        for p in permissions.projects:
+            if p.parent is not None:
+                children.setdefault(p.parent, []).append(p.id)
+        within = {project.id}
+        queue = [project.id]
+        while queue:
+            for child in children.get(queue.pop(), []):
+                if child not in within:
+                    within.add(child)
+                    queue.append(child)
+        return [p for p in permissions.projects if p.id in mine and p.id not in within]
+
+    def managing(permissions: Permissions, project_id: str) -> ProjectEntry | None:
+        """上層鎖定權限並套用到巢狀 Project 的那個 Project（Tableau 的 managing project）：這個 Project 的
+        權限要在那裡設定。沒有時為 None。"""
+        for project in permissions.ancestors(project_id)[1:]:
+            if project.content_permissions == "LockedToProject":
+                return project
+        return None
+
+    def check_owner(data: SiteData, name: str | None) -> None:
+        """Project 的擁有者：站台的使用者，而且站台角色能發布（Tableau：Explorer (can publish)、Creator 或
+        管理員才能擁有 Project）。"""
+        check_user(data, name, "擁有者")
+        if name is None:
+            return
+        domain, plain = _split_login(name)
+        found = data.user(plain, domain)
+        if found is not None and not publisher(found.identity()):
+            raise _bad(
+                f"Project 的擁有者要能發布（站台角色是 Explorer (can publish)、Creator 或管理員）："
+                f"{found.name} 是 {found.site_role}"
+            )
+
     @router.post("/api/admin/projects", status_code=201)
     def create_project(body: ProjectCreate, request: Request) -> dict[str, Any]:
-        user = admin(request)
+        user = actor(request)
         project_id = new_project_id()
 
         def apply(data: SiteData) -> None:
             if body.parent is not None and data.project(body.parent) is None:
                 raise SiteError("上層 Project 不存在")
-            check_user(data, body.owner, "擁有者")
+            if not is_admin(user):
+                if body.parent is None:
+                    raise HTTPException(403, "最上層的 Project 只有站台管理員可以新增")
+                if body.parent not in led(data.permissions(), user):
+                    raise HTTPException(
+                        403,
+                        "要是 Project 的擁有者或 Project Leader（站台角色要能發布）才能在裡面新增 Project",
+                    )
+                if body.owner is not None and body.owner.casefold() != user.username.casefold():
+                    raise HTTPException(
+                        403, "新增的 Project 由你擁有：要交給別人，新增之後再變更擁有者"
+                    )
+            check_owner(data, body.owner)
             if body.content_permissions not in CONTENT_PERMISSIONS:
                 raise SiteError("權限管理方式不正確")
             # 與 Tableau 相同：新的 Project 沿用上層（最上層時沿用「預設」Project）的權限
@@ -355,12 +450,51 @@ def admin_router(
 
     @router.patch("/api/admin/projects/{project_id}")
     def update_project(project_id: str, body: ProjectPatch, request: Request) -> dict[str, Any]:
-        user = admin(request)
+        user = actor(request)
 
         def apply(data: SiteData) -> None:
             project = data.project(project_id)
             if project is None:
                 raise SiteError("找不到 Project")
+            permissions = data.permissions()
+            mine = led(permissions, user)
+            can = project_actions(user, project, mine)
+            renaming = body.name is not None and body.name.strip() != project.name
+            moving = body.move and body.parent != project.parent
+            giving = (
+                body.owner is not None and body.owner.casefold() != (project.owner or "").casefold()
+            )
+            ruling = (
+                body.content_permissions is not None
+                or body.rules is not None
+                or body.workbook_defaults is not None
+            )
+            if renaming and not can["rename"]:
+                raise HTTPException(403, "沒有重新命名這個 Project 的權限")
+            if moving and not can["move"]:
+                raise HTTPException(403, "沒有移動這個 Project 的權限")
+            if moving and not is_admin(user):
+                if body.parent is None:
+                    raise HTTPException(403, "只有站台管理員可以把 Project 移到最上層")
+                if body.parent not in mine:
+                    raise HTTPException(
+                        403, "要是目的地 Project 的擁有者或 Project Leader 才能把 Project 移進去"
+                    )
+            if giving and not can["owner"]:
+                raise HTTPException(403, "Project 的擁有者只有現在的擁有者與站台管理員可以變更")
+            if ruling and not can["permissions"]:
+                raise HTTPException(403, "沒有設定這個 Project 權限的權限")
+            if not (renaming or moving or giving or ruling) and not any(can.values()):
+                # 什麼都沒改的請求也會回 Project 的資料（含權限）：只給管得了這個 Project 的人
+                raise HTTPException(403, "沒有管理這個 Project 的權限")
+            if ruling:
+                above = managing(permissions, project.id)
+                if above is not None:
+                    raise _bad(
+                        f"上層的 Project「{project_path(data, above.id)}」鎖定權限（含巢狀的 Project）："
+                        "這個 Project 的權限要在那裡設定",
+                        409,
+                    )
             updates: dict[str, Any] = {}
             if body.name is not None:
                 updates["name"] = body.name.strip()
@@ -370,8 +504,8 @@ def admin_router(
                 if body.parent == project_id:
                     raise SiteError("Project 不能放在自己裡面")
                 updates["parent"] = body.parent
-            if body.owner is not None:
-                check_user(data, body.owner, "擁有者")
+            if giving:
+                check_owner(data, body.owner)
                 updates["owner"] = body.owner
             if body.content_permissions is not None:
                 if body.content_permissions not in CONTENT_PERMISSIONS:
@@ -394,12 +528,17 @@ def admin_router(
 
     @router.delete("/api/admin/projects/{project_id}", status_code=204)
     def delete_project(project_id: str, request: Request) -> None:
-        user = admin(request)
+        user = actor(request)
 
         def apply(data: SiteData) -> None:
             project = data.project(project_id)
             if project is None:
                 raise SiteError("找不到 Project")
+            if not is_admin(user):
+                if project.id not in led(data.permissions(), user):
+                    raise HTTPException(403, "沒有刪除這個 Project 的權限")
+                if project.parent is None:
+                    raise HTTPException(403, "最上層的 Project 只有站台管理員可以刪除")
             content = [f"Project「{p.name}」" for p in data.children(project_id)]
             content += [f"報表「{r.name}」" for r in store.records() if r.project == project_id]
             content += [f"報表「{w.name}」" for w in data.workbooks if w.project == project_id]
@@ -410,6 +549,95 @@ def admin_router(
             data.projects.remove(project)
 
         change(user, "project.delete", project_id, apply)
+
+    @router.get("/api/manage/projects")
+    def manage_projects(request: Request) -> dict[str, Any]:
+        """探索的清單（每一列的動作選單、多選的「動作」與「新增」）：登入者對每一個 Project 能做的事——只列
+        至少能做一件的——以及能不能新增最上層的 Project。parent 與 path 給畫面排刪除的順序、寫對話框的標題；
+        做動作要用的資料在開啟動作時由 ``GET /api/projects/{id}/manage`` 取得。"""
+        user = current_user(request)
+        if user is None:
+            return {"top": False, "projects": {}}
+        data = site.data()
+        permissions = data.permissions()
+        mine = led(permissions, user)
+        result: dict[str, Any] = {}
+        for project in data.projects:
+            can = project_actions(user, project, mine)
+            if can["move"] and not is_admin(user):
+                # 沒有別的地方可以移去（不算現在的上層）就不列「移動」
+                targets = move_targets(permissions, project, mine)
+                can["move"] = any(p.id != project.parent for p in targets)
+            if any(can.values()):
+                result[project.id] = {
+                    "can": can,
+                    "parent": project.parent,
+                    "path": project_path(data, project.id),
+                }
+        return {"top": is_admin(user), "projects": result}
+
+    @router.get("/api/projects/{project_id}/manage")
+    def manage_project(project_id: str, request: Request) -> dict[str, Any]:
+        """Project 的動作選單：登入者對這個 Project 能做的事，以及做這些事要用的資料（可以移去的 Project、
+        可以當擁有者的使用者、權限規則與可以選的對象）。什麼都不能做的人只拿到全部是 False 的 can。"""
+        user = current_user(request)
+        data = site.data()
+        project = data.project(project_id)
+        if project is None:
+            raise HTTPException(404, "找不到 Project")
+        can = dict.fromkeys(PROJECT_ACTIONS, False)
+        if user is None:
+            return {"can": can}
+        permissions = data.permissions()
+        mine = led(permissions, user)
+        can = project_actions(user, project, mine)
+        targets = move_targets(permissions, project, mine)
+        if can["move"] and not is_admin(user):
+            can["move"] = any(p.id != project.parent for p in targets)
+        if not any(can.values()):
+            return {"can": can}
+        result: dict[str, Any] = {
+            "can": can,
+            "id": project.id,
+            "name": project.name,
+            "parent": project.parent,
+            "path": project_path(data, project.id),
+            "owner": project.owner,
+        }
+        if can["move"]:
+            result["targets"] = sorted(
+                ({"id": p.id, "path": project_path(data, p.id)} for p in targets),
+                key=lambda p: p["path"],
+            )
+            result["top"] = is_admin(user)
+        if can["owner"]:
+            # 只給名稱，不給 email；只列能擁有 Project 的人（站台角色能發布）
+            result["owners"] = [
+                {"name": u.name, "domain": u.domain, "full_name": u.full_name}
+                for u in data.users
+                if publisher(u.identity())
+            ]
+        if can["permissions"]:
+            above = managing(permissions, project.id)
+            result.update(
+                content_permissions=project.content_permissions,
+                rules=[r.model_dump() for r in project.rules],
+                workbook_defaults=[r.model_dump() for r in project.workbook_defaults],
+                users=[
+                    {"name": u.name, "domain": u.domain, "full_name": u.full_name}
+                    for u in data.users
+                ],
+                groups=[{"name": g.name} for g in data.groups],
+                project_capabilities=PROJECT_CAPABILITIES,
+                workbook_capabilities=WORKBOOK_CAPABILITIES,
+                modes=list(CONTENT_PERMISSIONS),
+                managed_by=(
+                    {"id": above.id, "path": project_path(data, above.id)}
+                    if above is not None
+                    else None
+                ),
+            )
+        return result
 
     # ------------------------------------------------------------ 使用者
 
@@ -624,14 +852,7 @@ def admin_router(
 
     def leader(user: Identity, project_id: str) -> bool:
         permissions = rights.permissions
-        if permissions is None:
-            return False
-        for project in permissions.ancestors(project_id):
-            if (project.owner or "").casefold() == user.username.casefold():
-                return True
-            if decide(project.rules, user, "ProjectLeader"):
-                return True
-        return False
+        return permissions is not None and permissions.leads(user, project_id)
 
     def may(user: Identity, record: ReportRecord, capability: str) -> bool:
         if is_admin(user) or record.owner.casefold() == user.username.casefold():

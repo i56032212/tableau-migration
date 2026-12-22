@@ -614,7 +614,8 @@ Tableau 的權限評估規則開放（`kernel/src/tmig/access/permissions.py`、
   - 內容（Project、報表與資料源）不在站台管理裡管理：與 Tableau Server 相同，在探索的清單上用每一列的「…」選單、
     勾選之後的「動作」與「新增」（2026-12-21 併進探索，之前是站台管理的「內容與權限」頁面；見「檢視者的工具」的
     「內容的管理」）。站台管理員可以新增、改名、移動、刪除 Project（要先沒有報表與子 Project；新的 Project 沿用
-    上層的權限）、換 Project 的擁有者、設定權限管理方式（由擁有者管理、鎖定）、Project 的權限與報表的預設權限；報表
+    上層的權限）、換 Project 的擁有者、設定權限管理方式（由擁有者管理、鎖定）、Project 的權限與報表的預設權限；
+    Project 的負責人（擁有者與 Project Leader）可以對自己負責的 Project 做其中大部分（2026-12-22，見「內容的管理」）；報表
     改名、移到其他 Project、換擁有者、設定權限、刪除（含每一版，移到報表庫的 `trash/`）；Tableau 匯入的 workbook 與
     各 view 的權限。權限可以套用範本（與 Tableau 相同的檢視、探索、發布、管理、拒絕）或逐項設定允許、拒絕
   - 權限的對話框（2026-12-21 照 Tableau Server 的版面）：上面是權限規則，每個群組或使用者一列——名稱前面是標記
@@ -1542,7 +1543,8 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
   dashboard、Story、沒有隱藏的工作表：名稱、類型、順序）、「資料源」（有檢視報表定義的權限時）、「萃取更新」（能排的人
   才有）。`/w/<報表>` 仍然直接開啟第一個 dashboard
 - **內容的管理**（Tableau Server 內容清單的動作選單；2026-12-21 併進探索，之前報表在報表頁的一排按鈕、Project 在
-  站台管理的「內容與權限」；`web/src/ContentManage.tsx`、`GET /api/manage/reports`、`GET /api/reports/{報表}/manage`）：
+  站台管理的「內容與權限」；`web/src/ContentManage.tsx`、`GET /api/manage/reports`、`GET /api/reports/{報表}/manage`，
+  Project 是 `GET /api/manage/projects`、`GET /api/projects/{Project}/manage`）：
   與 Tableau Server 相同，在探索的清單、Project 的頁面與報表頁上管理內容。能做什麼由伺服器決定；什麼都不能做的人
   看不到這些選單與勾選的欄。版面取自說明文件的畫面（來源與不同的地方見「已知限制與待驗證」的「內容的管理」）。
   - 「…」選單：清單每一列名稱後面一欄，Project 的頁面與報表頁是標題旁邊。報表（發布到報表庫的）是下載、版本紀錄…
@@ -1554,9 +1556,16 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
     權限一次只能設定一個項目）。Project 與報表可以一起選；選取的項目中有登入的人不能做的，那個動作不能選。一次
     處理多個時逐一送出，其中一個失敗就停下來並說明是哪一個（前面幾個已經改了）；移動的對話框只列出選取的每一份
     報表都能移去的 Project；刪除時先刪報表、再由下層往上刪 Project
-  - 「新增」（清單上面）：Project…（站台管理員；在 Project 的頁面上是新增到那個 Project 底下）與發布資料源…
-    （能發布到某個 Project 的人）
-  - Project：只有站台管理員能管理（Project 的擁有者與 Project Leader 還不能自己管理 Project，見「已知限制與待驗證」）
+  - 「新增」（清單上面）：Project…（在 Project 的頁面上是新增到那個 Project 底下：站台管理員與那個 Project 的
+    負責人；最上層的只有站台管理員）與發布資料源…（能發布到某個 Project 的人）
+  - Project（2026-12-22 開放給負責人）：站台管理員都可以管理。**Project 的負責人**——這個 Project 或任何一層上層的
+    擁有者或 Project Leader，而且站台角色能發布（Explorer (can publish)、Creator）——可以管理自己負責的：重新命名、
+    設權限（Project 的規則、報表的預設權限、鎖定；可以再指定別的 Project Leader）、在裡面新增 Project（新的
+    Project 由新增的人擁有）、移動到自己負責的另一個 Project（不能移到最上層）、刪除巢狀的 Project。**最上層的
+    Project 只有站台管理員能新增與刪除；換擁有者只有現在的擁有者與站台管理員**（Project Leader 不行），新的擁有者
+    要有能發布的站台角色（對話框只列出這些人；站台管理員指定時也一樣）。負責人在探索看得到自己負責的 Project，
+    裡面沒有報表也看得到。上層的 Project 鎖定權限並套用到巢狀的 Project 時，巢狀 Project 的權限對話框只說明要到
+    哪一個 Project 設定（伺服器也不接受）。依 Tableau 的文件做，沒寫明的是推定的，見「已知限制與待驗證」
   - Tableau 匯入、還沒發布到這裡的 workbook（站台管理員才看得到）：列在它的 Project 的頁面上，名稱後面標「還沒
     發布」，不能開啟與勾選，「…」只有「權限…」（workbook 與各 view 的權限先設好）。直接放在伺服器上（fixtures）的
     報表，「權限…」設的是同一個 Project 裡同名的 Tableau workbook
@@ -2742,8 +2751,7 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   - 文件的文字寫明的：沒有權限做的動作不能選；選了不同類型的內容時只有共通的動作
   - **推定的**：介面文字的中文（「新增」「動作」「變更擁有者」「版本紀錄」）沒有對過 Tableau 的繁體中文介面；
     只有一部分的列可以管理時勾選的欄怎麼顯示（這裡是不能管理的那幾列留空）
-  - 與 Tableau 不同的：**Project 只有站台管理員能管理**（Tableau 的 Project 擁有者與 Project Leader 可以管理自己的
-    Project 與裡面的內容；這裡他們能管理裡面的報表，不能改 Project 本身）；Tableau 每一列都有「…」、做不到的動作
+  - 與 Tableau 不同的：Tableau 每一列都有「…」、做不到的動作
     是灰的，這裡一列的「…」只列出能做的（沒有就不顯示），「動作」選單才是灰的；刪除 Project 要先清空（Tableau 是
     連同裡面的內容一起刪）；「動作」的權限一次只能設定一個項目；選單沒有「編輯活頁簿」「標籤」「顯示分頁」
     「重新整理萃取」（萃取更新在報表頁的分頁）；「新增」只有 Project 與發布資料源，沒有上傳活頁簿（報表從桌面版
@@ -2753,6 +2761,27 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   - 驗證到：API 的測試（`test_site_admin.py`、`test_home.py`）、Chromium 的端到端測試（`test_home_viewer.py`、
     `test_admin_viewer.py`、`test_published_datasources_viewer.py`）、在本機的示範站台上實際操作（新增與刪除 Project、
     開啟權限與移動的對話框、報表頁的選單與版本紀錄）；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
+- **Project 的負責人管理 Project**（2026-12-22）：依說明文件「Manage Permissions with Projects」的 Project
+  administration 與「Add Projects and Move Content Into Them」（
+  https://help.tableau.com/current/server/en-us/permissions_projects.htm 、
+  https://help.tableau.com/current/server/en-us/projects_add.htm ；2026-12-22 讀的，**是目前版本的文件，不是
+  2021.2**；**沒有與 Tableau Server 並排比對**）。
+  - 文件寫明、照做的：Project 的擁有者與 Project Leader 對 Project、裡面的內容與巢狀的 Project 有完整的管理權，
+    負責人的身分往下套用到整個階層；只有管理員能新增與刪除最上層的 Project，負責人可以新增與刪除巢狀的；擁有者
+    只有現在的擁有者與管理員能換，Project Leader 不行；能擁有 Project 的是 Explorer (can publish)、Creator 與
+    管理員；鎖定權限（含巢狀的 Project）的階層裡，權限要在鎖定的那個 Project 上改
+  - **推定的**：(1) **移動 Project 要目的地的什麼權限**——文件只寫了移動內容（來源的負責人、擁有者或 Move 的能力，
+    加上目的地的 Publish），沒有寫移動 Project；這裡要求是目的地的負責人（與在那裡新增 Project 相同），不是管理員
+    不能移到最上層（等於新增一個最上層的 Project）。(2) **站台角色不能發布的 Project Leader**（Viewer、Explorer）
+    ——文件說負責人依站台角色得到最大的能力、Explorer (can publish) 以上才有全部；這裡他們完全不能管理 Project
+    （看得到 Project，對裡面報表的權限照舊）。(3) **負責人刪除巢狀的 Project** 包括他負責的那一個本身（只要它
+    不是最上層）。(4) 負責人新增的 Project 由他自己擁有，新增時不能指定別人
+  - 與 Tableau 不同的：負責人的判斷看的是 Project 自己存的規則——Tableau 在鎖定的階層裡只認最上層設的 Project
+    Leader，移動 Project 時也會調整負責人，這裡都沒有；「預設」Project 可以改名、移動、刪除（Tableau 不行）；
+    還沒發布的 Tableau workbook 的權限仍然只有站台管理員能設；資料源的擁有者與負責人還不能自己管理資料源
+  - 驗證到：API 的測試（`test_site_admin.py::test_project_owner_and_leader_manage_their_projects`）、Chromium 的
+    端到端測試（`test_home_viewer.py::test_project_owner_manages_projects_on_explore`）、在本機的示範站台上以
+    Project 擁有者的身分開啟選單與權限對話框；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
 - **報表的管理（誰能做什麼）**（2026-12-19）：依 Tableau 目前版本的文件（Permissions、Permission Capabilities，
   https://help.tableau.com/current/server/en-us/permissions.htm 、
   https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；2026-12-19 讀的是轉址後的目前版本，

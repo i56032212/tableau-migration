@@ -193,13 +193,15 @@ class Permissions(BaseModel):
             return Access(allowed=True, reason="管理員")
         if self.project(project_id) is None:
             return Access(allowed=False, reason="找不到 Project")
-        if self._is_leader(user, project_id):
+        if self.leads(user, project_id):
             return Access(allowed=True, reason="Project 的擁有者或 Project Leader")
         if decide(self.project_rules(project_id), user, "Write"):
             return Access(allowed=True)
         return Access(allowed=False, reason="沒有發布到這個 Project 的權限")
 
-    def _is_leader(self, user: Identity, project_id: str | None) -> bool:
+    def leads(self, user: Identity, project_id: str | None) -> bool:
+        """Project 的負責人：這個 Project 或任何一層上層的擁有者或 Project Leader（Tableau：負責人的身分往下
+        套用到整個階層）。"""
         for project in self.ancestors(project_id):
             if _matches_user(project.owner, user):
                 return True
@@ -215,7 +217,7 @@ class Permissions(BaseModel):
             return Access(allowed=False, reason="未授權的使用者（Unlicensed）")
         if role in ADMIN_ROLES:
             return Access(allowed=True, reason="管理員")
-        if _matches_user(workbook.owner, user) or self._is_leader(user, workbook.project):
+        if _matches_user(workbook.owner, user) or self.leads(user, workbook.project):
             return Access(allowed=True, reason="擁有者或 Project Leader")
         allowed = decide(self.workbook_rules(workbook), user, capability)
         if not allowed:
@@ -239,7 +241,7 @@ class Permissions(BaseModel):
             return Access(allowed=True, reason="站台管理員")
         if _matches_user(workbook.owner, user):
             return Access(allowed=True, reason="擁有者")
-        if self._is_leader(user, workbook.project):
+        if self.leads(user, workbook.project):
             return Access(allowed=True, reason="Project 的擁有者或 Project Leader")
         rules = self.workbook_rules(workbook)
         allowed, reason = explain(rules, user, capability)

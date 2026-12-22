@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_home import BOARD, demo_fixtures, demo_package, settings
@@ -660,4 +661,183 @@ def test_manage_content_on_explore(tmp_path: Path) -> None:
         expect(actions).to_have_count(0)
         record = ReportStore(tmp_path / "store").get(weekly_id)
         assert record is not None and record.owner == "amy"
+        browser.close()
+
+
+def test_project_owner_manages_projects_on_explore(tmp_path: Path) -> None:
+    """Project 的擁有者（不是站台管理員）在探索管理自己的 Project：在裡面新增 Project、設權限、移動、換擁有者、
+    刪除巢狀的 Project；最上層的不能新增與刪除，移動只能移到自己負責的 Project（Tableau 的 Project 負責人）。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    with (
+        running_server(
+            demo_fixtures(tmp_path),
+            DIST,
+            auth=settings(),
+            usage_dir=tmp_path / "usage",
+            store=ReportStore(tmp_path / "store"),
+        ) as url,
+        sync_playwright() as p,
+    ):
+        browser = p.chromium.launch()
+        context = browser.new_context(
+            viewport={"width": 1400, "height": 1000}, timezone_id="Asia/Taipei", locale="zh-TW"
+        )
+        page = context.new_page()
+        api = page.request
+
+        def sign_in(user: str) -> None:
+            assert api.post(f"{url}/auth/dev", data={"username": user}).ok
+
+        # 站台管理員準備：dan（Creator）擁有 Sales 裡的「華東」與最上層的「Lab」
+        sign_in("amy")
+        created = api.post(
+            f"{url}/api/admin/users", data={"name": "dan", "site_role": "Creator", "groups": []}
+        )
+        assert created.ok, created.text()
+        made: dict[str, str] = {}
+        for name, parent in (("華東", "sales"), ("Lab", None)):
+            project = api.post(
+                f"{url}/api/admin/projects", data={"name": name, "parent": parent, "owner": "dan"}
+            )
+            assert project.ok, project.text()
+            made[name] = project.json()["id"]
+        east, lab = made["華東"], made["Lab"]
+        sign_in("dan")
+
+        def manage(project: str) -> dict[str, Any]:
+            found = api.get(f"{url}/api/projects/{project}/manage")
+            assert found.ok, found.text()
+            return dict(found.json())
+
+        names = page.locator(NAMES)
+        items = page.get_by_role("menuitem")
+        status = page.locator(".manage-messages").get_by_role("status")
+        table = page.locator(".explore-table")
+        head = page.locator(".explore-head")
+        new = page.get_by_role("button", name="新增", exact=True)
+
+        def row(project: str) -> Any:
+            return table.locator(f'tr[data-project="{project}"]')
+
+        # 最上層：看得到自己負責的 Project（空的也是）；最上層的 Project 不能新增，也不能刪除
+        page.goto(f"{url}/explore")
+        expect(names).to_have_text(["Lab", "Sales"])
+        new.click()
+        expect(items.filter(has_text="發布資料源…")).to_be_visible()
+        expect(items.filter(has_text="Project…")).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(row("sales").get_by_role("button", name="的動作")).to_have_count(0)
+        expect(row("sales").get_by_role("checkbox")).to_have_count(0)
+        expect(row(lab).get_by_role("checkbox")).to_have_count(1)
+        row(lab).get_by_role("button", name="「Lab」的動作").click()
+        expect(items).to_have_text(["重新命名…", "移動…", "權限…", "變更擁有者…"])
+        page.keyboard.press("Escape")
+
+        # 別人的 Project 裡：自己的那一個才有「…」，巢狀的可以刪除
+        page.goto(f"{url}/explore?project=sales")
+        expect(names).to_have_text(["華東", "superstore_demo"])
+        expect(head.get_by_role("button", name="的動作")).to_have_count(0)
+        row(east).get_by_role("button", name="「華東」的動作").click()
+        expect(items).to_have_text(["重新命名…", "移動…", "權限…", "變更擁有者…", "刪除…"])
+        page.keyboard.press("Escape")
+
+        # 進到自己的 Project：在裡面新增 Project（擁有者是自己）
+        row(east).get_by_role("link", name="華東").click()
+        page.wait_for_url(f"{url}/explore?project={east}")
+        expect(head.locator(".content-meta")).to_have_text("擁有者dan")
+        expect(page.locator(".explore")).to_contain_text("這個 Project 裡還沒有內容。")
+        new.click()
+        items.filter(has_text="Project…").click()
+        adding = page.get_by_role("dialog", name="在「Sales / 華東」中新增 Project")
+        adding.get_by_label("名稱").fill("一區")
+        adding.get_by_role("button", name="確定").click()
+        expect(status).to_have_text("已新增 Project「一區」")
+        area = table.locator("tr[data-kind='project']", has_text="一區")
+        expect(area).to_contain_text("dan")
+        area_id = area.get_attribute("data-project")
+        assert area_id is not None
+
+        # 權限：鎖定（含巢狀的 Project）之後，巢狀 Project 的權限要在這裡設定
+        area.get_by_role("button", name="「一區」的動作").click()
+        items.filter(has_text="權限…").click()
+        rules = page.get_by_role("dialog", name="「Sales / 華東 / 一區」的權限")
+        expect(rules.get_by_role("navigation", name="內容的類型")).to_contain_text("Project")
+        rules.get_by_label("報表的權限").select_option("LockedToProject")
+        rules.get_by_role("button", name="儲存").click()
+        expect(status).to_have_text("已更新權限")
+        assert manage(area_id)["content_permissions"] == "LockedToProject"
+        area.get_by_role("link", name="一區").click()
+        page.wait_for_url(f"{url}/explore?project={area_id}")
+        new.click()
+        items.filter(has_text="Project…").click()
+        adding = page.get_by_role("dialog", name="在「Sales / 華東 / 一區」中新增 Project")
+        adding.get_by_label("名稱").fill("小組")
+        adding.get_by_role("button", name="確定").click()
+        expect(status).to_have_text("已新增 Project「小組」")
+        team = table.locator("tr[data-kind='project']", has_text="小組")
+        team_id = team.get_attribute("data-project")
+        assert team_id is not None
+        team.get_by_role("button", name="「小組」的動作").click()
+        items.filter(has_text="權限…").click()
+        managed = page.get_by_role("dialog", name="「Sales / 華東 / 一區 / 小組」的權限")
+        expect(managed).to_contain_text("上層的 Project「Sales / 華東 / 一區」鎖定權限")
+        expect(managed.get_by_role("button", name="儲存")).to_have_count(0)
+        managed.locator(".dialog-actions").get_by_role("button", name="關閉").click()
+
+        # 移動：只列出自己負責的 Project（不含它自己與裡面的），沒有最上層
+        page.goto(f"{url}/explore?project={east}")
+        area.get_by_role("button", name="「一區」的動作").click()
+        items.filter(has_text="移動…").click()
+        move = page.get_by_role("dialog", name="移動「一區」")
+        expect(move).to_contain_text("只列出你負責的 Project。")
+        target = move.get_by_label("上層 Project")
+        expect(target.locator("option")).to_have_text(["Lab", "Sales / 華東"])
+        expect(target).to_have_value(east)
+        target.select_option(label="Lab")
+        move.get_by_role("button", name="移動").click()
+        expect(status).to_have_text("已移動")
+        expect(area).to_have_count(0)
+        assert manage(area_id)["path"] == "Lab / 一區"
+
+        # 換擁有者：只列出可以擁有 Project 的人（bob 是 Viewer、carol 是 Explorer，不能）；交出去之後就不能管理了
+        head.get_by_role("button", name="「華東」的動作").click()
+        items.filter(has_text="變更擁有者…").click()
+        owner = page.get_by_role("dialog", name="變更「華東」的擁有者")
+        expect(owner).to_contain_text("只列出可以擁有 Project 的使用者")
+        expect(owner).to_contain_text("交給別人之後，你不再是這個 Project 的擁有者")
+        choice = owner.get_by_label("新的擁有者")
+        expect(choice.locator("option")).to_have_text(["amy"])
+        owner.get_by_role("button", name="變更").click()
+        expect(status).to_have_text("已變更擁有者")
+        assert manage(east) == {
+            "can": dict.fromkeys(
+                ("rename", "move", "owner", "permissions", "delete", "create"), False
+            )
+        }
+        page.goto(f"{url}/explore?project=sales")
+        expect(names).to_have_text(["superstore_demo"])  # 空的、不是自己負責的 Project 看不到
+
+        # 刪除：裡面還有 Project 時刪不掉；巢狀的清空之後可以刪，刪掉目前所在的回到上一層
+        page.goto(f"{url}/explore?project={area_id}")
+        expect(names).to_have_text(["小組"])
+        head.get_by_role("button", name="「一區」的動作").click()
+        items.filter(has_text="刪除…").click()
+        removing = page.get_by_role("dialog", name="刪除 Project")
+        removing.get_by_role("button", name="刪除").click()
+        expect(page.get_by_role("alert")).to_contain_text("Project 中還有內容")
+        removing.get_by_role("button", name="取消").click()
+        team.get_by_role("button", name="「小組」的動作").click()
+        items.filter(has_text="刪除…").click()
+        page.get_by_role("dialog", name="刪除 Project").get_by_role("button", name="刪除").click()
+        expect(status).to_have_text("已刪除")
+        expect(team).to_have_count(0)
+        head.get_by_role("button", name="「一區」的動作").click()
+        items.filter(has_text="刪除…").click()
+        page.get_by_role("dialog", name="刪除 Project").get_by_role("button", name="刪除").click()
+        page.wait_for_url(f"{url}/explore?project={lab}")
+        expect(status).to_have_text("已刪除")
+        # 最上層的 Project：沒有「刪除…」，也沒有別的地方可以移去了
+        head.get_by_role("button", name="「Lab」的動作").click()
+        expect(items).to_have_text(["重新命名…", "權限…", "變更擁有者…"])
         browser.close()

@@ -427,14 +427,27 @@ export type Run = (work: () => Promise<unknown>, done?: string) => Promise<boole
 
 // ------------------------------------------------------------ 權限的對話框（探索、報表頁與資料源頁共用）
 
+/** Project 的權限對話框要用的資料（GET /api/projects/<Project>/manage，能設定權限的人才拿得到）。 */
+export interface ProjectPermissions extends Grantees {
+  id: string;
+  path: string;
+  content_permissions: string;
+  rules: Rule[];
+  workbook_defaults: Rule[];
+  project_capabilities: Record<string, string>;
+  workbook_capabilities: Record<string, string>;
+  /** 報表的權限可以選的管理方式 */
+  modes: string[];
+  /** 上層鎖定權限並套用到巢狀 Project 的那個 Project：這個 Project 的權限要在那裡設定 */
+  managed_by: { id: string; path: string } | null;
+}
+
 export function ProjectPermissionsDialog({
-  site,
   project,
   onClose,
   run,
 }: {
-  site: Site;
-  project: Project;
+  project: ProjectPermissions;
   onClose: () => void;
   run: Run;
 }) {
@@ -447,13 +460,28 @@ export function ProjectPermissionsDialog({
     ["project", "Project", rules.length],
     ["workbook", "報表", defaults.length],
   ];
+  // Tableau：鎖定權限（含巢狀的 Project）的階層裡，權限只能在鎖定的那個 Project（managing project）上改
+  if (project.managed_by)
+    return (
+      <Modal title={`「${project.path}」的權限`} onClose={onClose}>
+        <p className="hint">
+          上層的 Project「{project.managed_by.path}」鎖定權限（含巢狀的 Project）：這個 Project 與裡面的報表都依那個
+          Project 的權限，要改請到「{project.managed_by.path}」的權限。
+        </p>
+        <div className="dialog-actions">
+          <button type="button" onClick={onClose}>
+            關閉
+          </button>
+        </div>
+      </Modal>
+    );
   return (
     <Modal title={`「${project.path}」的權限`} onClose={onClose} wide>
       <div className="field-grid">
         <label className="admin-field">
           報表的權限
           <select value={mode} onChange={(e) => setMode(e.target.value)}>
-            {site.content_permissions.map((m) => (
+            {project.modes.map((m) => (
               <option key={m} value={m}>
                 {CONTENT_PERMISSION_NAMES[m] ?? m}
               </option>
@@ -477,13 +505,18 @@ export function ProjectPermissionsDialog({
         ))}
       </nav>
       {kind === "project" ? (
-        <RulesTable site={site} capabilities={site.project_capabilities} rules={rules} onChange={setRules} />
+        <RulesTable site={project} capabilities={project.project_capabilities} rules={rules} onChange={setRules} />
       ) : (
         <>
           <p className="hint">
             報表的預設權限：新發布到這個 Project 的報表沿用這些權限；鎖定時 Project 中的報表一律依這些權限。
           </p>
-          <RulesTable site={site} capabilities={site.workbook_capabilities} rules={defaults} onChange={setDefaults} />
+          <RulesTable
+            site={project}
+            capabilities={project.workbook_capabilities}
+            rules={defaults}
+            onChange={setDefaults}
+          />
         </>
       )}
       <div className="dialog-actions">

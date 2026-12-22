@@ -188,8 +188,15 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   標題旁邊的「…」（報表頁原本那一排按鈕拿掉了；報表多了下載與版本紀錄），都由 `web/src/ContentManage.tsx` 的
   `useContentManage` 提供；能做什麼由伺服器決定（`GET /api/manage/reports`），什麼都不能做的人看不到。站台管理的
   「內容與權限」頁面拿掉（`/admin`、`/admin/content` 換到探索），站台管理員在探索看得到每一個 Project；資料源的管理
-  搬到資料源頁面每一列的「…」。**Project 還是只有站台管理員能管理**（Tableau 的 Project 擁有者與 Project Leader 可以；
-  在 backlog）。只在瀏覽器（Chromium）裡看過，桌面版的視窗裡沒有驗證、安裝檔沒有重建。
+  搬到資料源頁面每一列的「…」。只在瀏覽器（Chromium）裡看過，桌面版的視窗裡沒有驗證、安裝檔沒有重建。
+  Project 的負責人管理 Project（2026-12-22，依說明文件「Manage Permissions with Projects」與「Add Projects and Move
+  Content Into Them」的文字）：Project 或上層的擁有者與 Project Leader——站台角色要能發布——可以在探索管理自己負責的
+  Project（改名、設權限、在裡面新增 Project、移到自己負責的另一個 Project、刪除巢狀的）；最上層的 Project 只有
+  站台管理員能新增與刪除，換擁有者只有現在的擁有者與站台管理員，新的擁有者要有能發布的站台角色；上層鎖定權限
+  （含巢狀）時巢狀 Project 的權限要在上層設定。伺服器是 `/api/admin/projects` 放寬加上 `GET /api/manage/projects`、
+  `GET /api/projects/{id}/manage`；核心的 `Permissions.leads`（原本的 `_is_leader`）。移動 Project 要目的地的負責人、
+  不能發布的 Project Leader 不能管理是**推定的**（README「已知限制與待驗證」）；資料源與還沒發布的 Tableau workbook
+  仍然只有站台管理員。只在瀏覽器（Chromium）裡看過。
   報表的網址代號（2026-12-21 使用者決定）：只留名稱裡的英數字（`tmig_service.store.new_id`、`url_name`；「Superstore 銷售」
   是 `/w/superstore`，一個英數字都沒有的名稱是 `report`、`report_2`…），只影響之後發布的，已經發布的不變。
   完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、

@@ -601,7 +601,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
         </div>
       )}
       {!query && project && rows.length === 0 && (
-        <p className="hint">{manage.site ? "這個 Project 裡還沒有內容。" : "這個 Project 裡沒有你可以看的內容。"}</p>
+        <p className="hint">{projectItems.length > 0 ? "這個 Project 裡還沒有內容。" : "這個 Project 裡沒有你可以看的內容。"}</p>
       )}
       {!query && !project && workbooks?.length === 0 && rows.length === 0 && (
         <p className="hint">
