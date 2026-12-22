@@ -791,7 +791,14 @@ function ExtractTasks({
           {sort.rows.map((task) => (
             <tr key={task.id} data-task={task.id} className={selection.has(task.id) ? "selected" : ""}>
               <SelectRow selection={selection} id={task.id} name={name(task)} />
-              <NameCell icon={<Icon name={task.reports.length > 0 || task.report ? "workbook" : "datasource"} />}>
+              {/* 對象是伺服器上的資料源（pds:<資料源>）時是資料源的圖示 */}
+              <NameCell
+                icon={
+                  <Icon
+                    name={task.reports.some((r) => !r.startsWith("pds:")) || task.report ? "workbook" : "datasource"}
+                  />
+                }
+              >
                 {name(task)}
               </NameCell>
               <RowActions name={name(task)} items={actions([task], true)} />

@@ -26,7 +26,7 @@ import {
   usePageTitle,
   viewPath,
 } from "./nav";
-import { useReportExtracts } from "./ReportManage";
+import { useExtracts } from "./ReportManage";
 import { formatTime } from "./Server";
 import type { DatasourceSummary, Me, ProjectInfo, WorkbookSummary } from "./types";
 import { type FavoriteItem, type RecentItem, type ViewerAccess, viewerApi } from "./viewerApi";
@@ -818,7 +818,7 @@ export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
       else setRevision((n) => n + 1);
     },
   });
-  const extract = useReportExtracts({ report: workbook, enabled: manageable });
+  const extract = useExtracts({ kind: "report", id: workbook, enabled: manageable });
   usePageTitle(report?.name);
   if (error)
     return (

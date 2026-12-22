@@ -1,6 +1,7 @@
 """伺服器上的 Published Data Source（端到端）：在探索發布 .tdsx，資料源列在探索的清單（所有資料源、Project 的
 頁面與搜尋），擁有者、Project 的負責人與站台管理員用每一列的「…」與勾選之後的「動作」管理；資料源頁列出用到它的
-報表、欄位與版本；排程管理可以為資料源新增萃取更新。
+報表、欄位與版本；排程管理可以為資料源新增萃取更新，擁有者也可以自己排（選單的「重新整理萃取…」與資料源頁的
+「萃取更新」分頁）。
 
 需要建置好的檢視器（web/dist）與 Playwright 的 Chromium；缺少時略過。
 """
@@ -12,9 +13,11 @@ from pathlib import Path
 
 import pytest
 from test_published_datasources import (  # noqa: F401
+    DAILY,
     DIRECTORY,
     MANAGE_DIRECTORY,
     MANAGE_PERMISSIONS,
+    MONDAY,
     PERMISSIONS,
     fixtures,
     tdsx,
@@ -92,7 +95,7 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         # 每一列名稱後面的「…」選單（只有一個 Project，沒有地方可以移）。權限：Analysts 套用「探索」範本
         listed.get_by_role("button", name="「訂單」的動作").click()
         expect(page.get_by_role("menuitem")).to_have_text(
-            ["下載", "重新命名…", "權限…", "變更擁有者…", "刪除…"]
+            ["下載", "重新命名…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"]
         )
         page.get_by_role("menuitem", name="權限…").click()
         dialog = page.get_by_role("dialog", name="資料源「訂單」的權限")
@@ -114,8 +117,14 @@ def test_publish_and_manage_datasource(fixtures: Path, tdsx: Path, tmp_path: Pat
         expect(page.locator(".content-meta")).to_contain_text("擁有者amy")
         expect(page.locator(".content-meta")).to_contain_text("連線萃取（oracle）")
         tabs = page.get_by_role("navigation", name="資料源的內容")
+        # 站台管理員可以排萃取更新：多一個「萃取更新」分頁
         expect(tabs.get_by_role("button")).to_have_text(
-            [re.compile("^用到的報表1$"), re.compile(r"^欄位\d+$"), re.compile("^版本1$")]
+            [
+                re.compile("^用到的報表1$"),
+                re.compile("^萃取更新0$"),
+                re.compile(r"^欄位\d+$"),
+                re.compile("^版本1$"),
+            ]
         )
         expect(page.get_by_role("region", name="用到的報表").get_by_role("link")).to_have_text(
             ["report"]
@@ -200,7 +209,9 @@ def test_owner_and_leader_manage_datasources_on_explore(
         # 每一列的「…」：擁有者全部可以做。重新命名
         expect(row.get_by_role("checkbox")).to_have_count(1)
         row.get_by_role("button", name="「Orders」的動作").click()
-        expect(items).to_have_text(["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "刪除…"])
+        expect(items).to_have_text(
+            ["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"]
+        )
         items.filter(has_text="重新命名…").click()
         renaming = page.get_by_role("dialog", name="重新命名")
         renaming.get_by_label("資料源的名稱").fill("訂單")
@@ -243,7 +254,7 @@ def test_owner_and_leader_manage_datasources_on_explore(
         # 勾選之後的「動作」：移到鎖定權限的 Project；擁有者在那裡不能改自己內容的權限
         row.get_by_role("checkbox", name="選取 訂單").check()
         page.get_by_role("button", name="動作", exact=True).click()
-        expect(items).to_have_text(["移動…", "權限…", "變更擁有者…", "刪除…"])
+        expect(items).to_have_text(["移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"])
         items.filter(has_text="移動…").click()
         move = page.get_by_role("dialog", name="移動「訂單」")
         move.get_by_label("移到 Project").select_option(label="Locked")
@@ -253,7 +264,9 @@ def test_owner_and_leader_manage_datasources_on_explore(
         page.goto(f"{url}/explore?q=訂單")
         expect(page.locator(".search-summary")).to_contain_text("搜尋「訂單」：1 筆")
         row.get_by_role("button", name="「訂單」的動作").click()
-        expect(items).to_have_text(["下載", "重新命名…", "移動…", "變更擁有者…", "刪除…"])
+        expect(items).to_have_text(
+            ["下載", "重新命名…", "移動…", "變更擁有者…", "重新整理萃取…", "刪除…"]
+        )
         page.keyboard.press("Escape")
 
         # 看得到但管不了的人（Viewer）：沒有勾選、沒有「…」
@@ -267,7 +280,9 @@ def test_owner_and_leader_manage_datasources_on_explore(
         sign_in("dan")
         page.goto(f"{url}/explore?project=locked")
         row.get_by_role("button", name="「訂單」的動作").click()
-        expect(items).to_have_text(["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "刪除…"])
+        expect(items).to_have_text(
+            ["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"]
+        )
         items.filter(has_text="權限…").click()
         rules = page.get_by_role("dialog", name="資料源「訂單」的權限")
         rules.get_by_label("新增對象").select_option(label="群組：Analysts")
@@ -283,7 +298,9 @@ def test_owner_and_leader_manage_datasources_on_explore(
         page.wait_for_url(f"{url}/datasources/{record.id}")
         expect(page.get_by_role("navigation", name="導覽路徑")).to_have_text("探索/Locked/訂單")
         page.locator(".report-title").get_by_role("button", name="「訂單」的動作").click()
-        expect(items).to_have_text(["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "刪除…"])
+        expect(items).to_have_text(
+            ["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"]
+        )
         items.filter(has_text="刪除…").click()
         removing = page.get_by_role("dialog", name="刪除資料源")
         expect(removing).to_contain_text("刪除資料源「訂單」與它的每一版？")
@@ -291,4 +308,142 @@ def test_owner_and_leader_manage_datasources_on_explore(
         page.wait_for_url(f"{url}/explore?type=datasources")
         expect(page.locator(".explore")).to_contain_text("還沒有發布到伺服器的資料源。")
         assert sources.records() == []
+        browser.close()
+
+
+def test_owner_schedules_extract_refresh_of_datasource(
+    fixtures: Path,  # noqa: F811
+    tdsx: Path,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """資料源的擁有者（不是站台管理員）替自己的資料源排萃取更新：清單與資料源頁「…」的「重新整理萃取…」
+    （Tableau 的 Actions > Refresh Extracts：選管理員建立的排程、完整或增量），與資料源頁的「萃取更新」分頁
+    （立即執行、移除）。看得到但管不了的人沒有這一項，也沒有這個分頁。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    settings = AuthSettings(
+        mode="dev",
+        directory=Directory.model_validate(MANAGE_DIRECTORY),
+        permissions=Permissions.model_validate(MANAGE_PERMISSIONS),
+    )
+    store = ReportStore(tmp_path / "store")
+    with running_server(fixtures, DIST, auth=settings, store=store) as url, sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1400, "height": 1000})
+        api = page.request
+
+        def sign_in(user: str) -> None:
+            assert api.post(f"{url}/auth/dev", data={"username": user}).ok
+
+        # 站台管理員建立排程：萃取更新用的兩個、訂閱用的一個（選不到）
+        sign_in("amy")
+        assert api.patch(f"{url}/api/admin/schedule-settings", data={"timezone": "Asia/Taipei"}).ok
+        made = {}
+        for name, kind, frequency in (
+            ("每天早上", "Extract", DAILY),
+            ("每週一早上", "Extract", MONDAY),
+            ("每週一寄信", "Subscription", MONDAY),
+        ):
+            created = api.post(
+                f"{url}/api/admin/schedules",
+                data={"name": name, "kind": kind, "frequency": frequency},
+            )
+            assert created.ok, created.text()
+            made[name] = created.json()["id"]
+
+        # carol（Creator）發布資料源，讓每個人都看得到
+        sign_in("carol")
+        published = api.post(
+            f"{url}/api/datasources/publish?name=Orders&project=default",
+            data=tdsx.read_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert published.ok, published.text()
+        source = published.json()["id"]
+        everyone = {
+            "grantee": {"kind": "group", "name": "All Users"},
+            "capabilities": {"Read": "Allow"},
+        }
+        assert api.patch(f"{url}/api/datasources/{source}", data={"rules": [everyone]}).ok
+
+        items = page.get_by_role("menuitem")
+        status = page.locator(".manage-messages").get_by_role("status")
+        row = page.locator(f".explore-table tr[data-datasource='{source}']")
+        dialog = page.get_by_role("dialog", name="重新整理萃取")
+        tabs = page.get_by_role("navigation", name="資料源的內容")
+        extracts = page.get_by_role("group", name="萃取更新")
+        rows = extracts.locator("tbody tr")
+
+        # 清單每一列的「…」：重新整理萃取——選排程與更新方式
+        page.goto(f"{url}/explore?type=datasources")
+        row.get_by_role("button", name="「Orders」的動作").click()
+        expect(items).to_have_text(
+            ["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"]
+        )
+        items.filter(has_text="重新整理萃取…").click()
+        expect(dialog).to_contain_text("選擇資料源「Orders」的萃取要依哪一個排程更新")
+        expect(dialog.get_by_label("排程").locator("option")).to_have_text(
+            [re.compile("^每天早上（"), re.compile("^每週一早上（")]
+        )
+        expect(dialog.get_by_role("radio", name="完整更新")).to_be_checked()
+        dialog.get_by_role("radio", name="增量更新").check()
+        dialog.get_by_role("button", name="排程重新整理").click()
+        expect(status).to_have_text("已排程「Orders」的萃取更新：每天早上")
+        expect(dialog).to_have_count(0)
+
+        # 勾選之後的「動作」：選一個資料源時可以排；也選了報表時沒有這一項
+        row.get_by_role("checkbox").check()
+        page.get_by_role("button", name="動作", exact=True).click()
+        expect(items).to_have_text(["移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"])
+        expect(items.filter(has_text="重新整理萃取…")).to_be_enabled()
+        page.keyboard.press("Escape")
+
+        # 資料源頁的「萃取更新」分頁：剛才排的那一個；立即執行
+        row.get_by_role("link", name="Orders").click()
+        page.wait_for_url(f"{url}/datasources/{source}")
+        expect(tabs.get_by_role("button", name="萃取更新")).to_have_text("萃取更新1")
+        tabs.get_by_role("button", name="萃取更新").click()
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text("每天早上")
+        expect(rows).to_contain_text("增量")
+        expect(rows).to_contain_text(" 06:00")  # 下次執行（排程的時區）
+        rows.get_by_role("button", name="立即執行").click()
+        expect(extracts.get_by_role("status")).to_have_text("已排入立即執行")
+
+        # 標題旁邊的「…」：對話框說明已經排的；再排一個，分頁跟著更新
+        page.locator(".report-title").get_by_role("button", name="「Orders」的動作").click()
+        items.filter(has_text="重新整理萃取…").click()
+        expect(dialog).to_contain_text("已經排的：每天早上。")
+        dialog.get_by_label("排程").select_option(made["每週一早上"])
+        dialog.get_by_role("button", name="排程重新整理").click()
+        expect(status).to_have_text("已排程「Orders」的萃取更新：每週一早上")
+        expect(rows).to_have_count(2)
+        expect(tabs.get_by_role("button", name="萃取更新")).to_have_text("萃取更新2")
+
+        # 分頁裡的「新增萃取更新…」是同一個對話框；移除
+        extracts.get_by_role("button", name="新增萃取更新…").click()
+        adding = page.get_by_role("dialog", name="新增萃取更新")
+        expect(adding).to_contain_text("這裡選這個資料源的萃取要依哪一個排程更新")
+        adding.get_by_role("button", name="取消").click()
+        rows.filter(has_text="每週一早上").get_by_role("button", name="移除").click()
+        removing = page.get_by_role("dialog", name="移除萃取更新")
+        expect(removing).to_contain_text("不再依「每週一早上」更新這個資料源的萃取？")
+        removing.get_by_role("button", name="移除").click()
+        expect(rows).to_have_count(1)
+        expect(tabs.get_by_role("button", name="萃取更新")).to_have_text("萃取更新1")
+
+        # 站台管理員的排程頁看得到同一個工作
+        sign_in("amy")
+        tasks = api.get(f"{url}/api/admin/schedules").json()["extract_tasks"]
+        assert [(t["targets"], t["schedule_name"], t["refresh"]) for t in tasks] == [
+            (["資料源：Orders"], "每天早上", "incremental")
+        ]
+
+        # 看得到但管不了的人（dan 可以發布到這個 Project、bob 是 Viewer）：沒有這個分頁，選單沒有這一項
+        for other in ("dan", "bob"):
+            sign_in(other)
+            page.goto(f"{url}/datasources/{source}")
+            expect(tabs.get_by_role("button", name="用到的報表")).to_be_visible()
+            expect(tabs.get_by_role("button", name="萃取更新")).to_have_count(0)
+            expect(page.locator(".report-title").get_by_role("button")).to_have_count(0)
         browser.close()

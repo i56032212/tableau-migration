@@ -4,15 +4,16 @@ import { api, errorText } from "./api";
 import { useContentManage } from "./ContentManage";
 import { type DatasourceDetail, datasourceApi } from "./Datasources";
 import { ALL_DATASOURCES, explorePath, Link, navigate, projectTrail, reportPath, usePageTitle } from "./nav";
+import { useExtracts } from "./ReportManage";
 import { formatTime } from "./Server";
 import type { Me, ProjectInfo } from "./types";
 
-type Tab = "workbooks" | "fields" | "versions";
+type Tab = "workbooks" | "extracts" | "fields" | "versions";
 
 /**
  * 資料源頁（Tableau Server 的 data source 頁）：上面是導覽路徑、名稱、「…」選單（下載，能管理的人還有改名、移動、
- * 權限、擁有者、刪除）與詳細資料（擁有者、連線、萃取更新的時間、版本）；下面是分頁——用到的報表（Tableau 的
- * Connected Workbooks）、欄位、版本。
+ * 權限、擁有者、重新整理萃取、刪除）與詳細資料（擁有者、連線、萃取更新的時間、版本）；下面是分頁——用到的報表
+ * （Tableau 的 Connected Workbooks）、萃取更新（Extract Refreshes：能排的人才有，萃取型的資料源才有）、欄位、版本。
  */
 export function DatasourcePage({ id, me }: { id: string; me: Me }) {
   const [detail, setDetail] = useState<DatasourceDetail | null>(null);
@@ -47,6 +48,13 @@ export function DatasourcePage({ id, me }: { id: string; me: Me }) {
       else setRevision((n) => n + 1);
     },
   });
+  // 能不能排由伺服器決定：不能排的人、Live 的資料源沒有這個分頁
+  const extract = useExtracts({ kind: "datasource", id, enabled: !!me.user && !!detail?.extract, revision });
+  const schedulable = !!extract.extracts;
+  useEffect(() => {
+    // 交給別人、移走之後不能再排：分頁不見了就回到第一個
+    if (!schedulable) setTab((current) => (current === "extracts" ? "workbooks" : current));
+  }, [schedulable]);
   usePageTitle(detail?.name);
   if (error)
     return (
@@ -72,6 +80,7 @@ export function DatasourcePage({ id, me }: { id: string; me: Me }) {
   const fields = detail.fields.filter((f) => !f.hidden);
   const tabs: [Tab, string, number][] = [
     ["workbooks", "用到的報表", detail.used_by.length],
+    ...(schedulable ? [["extracts", "萃取更新", extract.extractCount] as [Tab, string, number]] : []),
     ["fields", "欄位", fields.length],
     ["versions", "版本", detail.versions.length],
   ];
@@ -166,6 +175,7 @@ export function DatasourcePage({ id, me }: { id: string; me: Me }) {
           )}
         </section>
       )}
+      {tab === "extracts" && schedulable && <section className="admin-section">{extract.extracts}</section>}
       {tab === "fields" && (
         <section className="admin-section table-scroll" aria-label="欄位">
           {fields.length === 0 ? (

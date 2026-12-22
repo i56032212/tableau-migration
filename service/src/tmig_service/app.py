@@ -675,6 +675,19 @@ def create_app(
                     return None
                 return grant_for(loaded, user)
 
+            def source_access(user: Identity, datasource: str) -> bool | None:
+                """某人能不能替伺服器上的資料源排萃取更新（站台管理員、資料源的擁有者、所在 Project 的
+                負責人）；資料源不存在或這個人看不到時為 None。"""
+                from tmig_service import datasource_api
+
+                sources = workspace.datasources
+                record = sources.get(datasource) if sources is not None else None
+                if record is None or not datasource_api.may(
+                    rights.permissions, user, record, "Read"
+                ):
+                    return None
+                return datasource_api.manages(rights.permissions, user, record)
+
             from tmig_service.alert_api import alert_router
             from tmig_service.alerts import AlertStore
 
@@ -735,6 +748,7 @@ def create_app(
                     authenticator.identity,
                     lambda: workspace_catalog(workspace, site),
                     report_access,
+                    source_access,
                 )
             )
 

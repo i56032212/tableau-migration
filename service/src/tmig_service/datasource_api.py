@@ -16,7 +16,8 @@
 - ``GET    /api/datasources/{id}/manage``：登入者對一個資料源能做的事，與做這些事要用的清單
 
 誰能換擁有者、誰能移動依 Tableau 的說明文件（Manage Content Ownership、Permissions 的 Move content）；改名
-文件沒有寫明要什麼權限，推定與換擁有者相同。
+文件沒有寫明要什麼權限，推定與換擁有者相同。排萃取更新（``extract``；萃取型的資料源才有）是同一群人，工作本身在
+排程的 API（``GET /api/datasources/{id}/extract-tasks``，tmig_service.schedule_api）。
 """
 
 from __future__ import annotations
@@ -42,8 +43,8 @@ from tmig_service.datasources import (
 from tmig_service.site import SiteStore
 
 UPLOAD_LIMIT = 2 * 1024 * 1024 * 1024
-ACTIONS = ("rename", "move", "owner", "permissions", "delete")
-"""資料源的管理動作（探索的清單與資料源頁的動作選單；與報表的相同）。"""
+ACTIONS = ("rename", "move", "owner", "permissions", "extract", "delete")
+"""資料源的管理動作（探索的清單與資料源頁的動作選單；比報表的多「排萃取更新」）。"""
 
 
 class DatasourcePatch(BaseModel):
@@ -75,6 +76,25 @@ def may(
         ):
             return True
     return decide(record.rules, user, capability)
+
+
+def leads(permissions: Permissions | None, user: Identity, project_id: str) -> bool:
+    """Project（或上層）的擁有者與 Project Leader，而且站台角色能發布（與管理 Project 的條件相同）。"""
+    if permissions is None:
+        return False
+    publisher = user.site_role is None or user.site_role in PUBLISH_ROLES
+    return publisher and permissions.leads(user, project_id)
+
+
+def manages(permissions: Permissions | None, user: Identity, record: DatasourceRecord) -> bool:
+    """資料源的管理者——改名、換擁有者、排萃取更新：站台管理員、資料源的擁有者、所在 Project 的負責人
+    （Tableau 的「Manage Content Ownership」；改名文件沒有寫明，推定相同。排萃取更新文件寫的是管理員與
+    資料的擁有者，Project 的負責人是推定的）。"""
+    return (
+        (user.site_role or "") in ADMIN_ROLES
+        or record.owner.casefold() == user.username.casefold()
+        or leads(permissions, user, record.project)
+    )
 
 
 def datasource_router(
@@ -127,17 +147,10 @@ def datasource_router(
         return record.owner.casefold() == user.username.casefold()
 
     def leader(user: Identity, project_id: str) -> bool:
-        """Project（或上層）的擁有者與 Project Leader，而且站台角色能發布（與管理 Project 的條件相同）。"""
-        current = permissions()
-        if current is None:
-            return False
-        publisher = user.site_role is None or user.site_role in PUBLISH_ROLES
-        return publisher and current.leads(user, project_id)
+        return leads(permissions(), user, project_id)
 
-    def manages(user: Identity, record: DatasourceRecord) -> bool:
-        """改名與換擁有者：站台管理員、資料源的擁有者、所在 Project 的負責人（Tableau 的「Manage Content
-        Ownership」；改名文件沒有寫明，推定相同）。"""
-        return is_admin(user) or owns(user, record) or leader(user, record.project)
+    def manager(user: Identity, record: DatasourceRecord) -> bool:
+        return manages(permissions(), user, record)
 
     def can_move(
         user: Identity,
@@ -175,11 +188,14 @@ def datasource_router(
 
     def actions(user: Identity, record: DatasourceRecord, movable: bool) -> dict[str, bool]:
         """登入者對一個資料源能做的管理動作（movable：有可以移去的 Project）。"""
+        managing = manager(user, record)
         return {
-            "rename": manages(user, record),
+            "rename": managing,
             "move": movable,
-            "owner": manages(user, record),
+            "owner": managing,
             "permissions": can_rule(user, record),
+            # 排萃取更新：萃取型的資料源才有（Live 的沒有萃取可以更新）
+            "extract": managing and record.extract,
             "delete": may(permissions(), user, record, "Delete"),
         }
 
@@ -409,7 +425,7 @@ def datasource_router(
             if renaming or giving or moving:
                 raise HTTPException(403, "改名、移動與換擁有者需要登入")
         else:
-            if (renaming or giving) and not manages(user, record):
+            if (renaming or giving) and not manager(user, record):
                 raise HTTPException(
                     403, "改名與換擁有者只有資料源的擁有者、Project 的負責人與站台管理員可以做"
                 )
@@ -419,7 +435,7 @@ def datasource_router(
                     raise HTTPException(422, "Project 不存在")
                 if not can_move(user, record, body.project):
                     raise HTTPException(403, "沒有把這個資料源移到這個 Project 的權限")
-            if not changing and not (manages(user, record) or can_rule(user, record)):
+            if not changing and not (manager(user, record) or can_rule(user, record)):
                 # 什麼都沒改的請求也會回資料源的資料：只給管得了它的人
                 raise HTTPException(403, "沒有管理這個資料源的權限")
         if body.rules is not None:

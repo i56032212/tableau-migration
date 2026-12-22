@@ -501,7 +501,9 @@ Tableau 下線後，Published Data Source 也發布到新平台（有報表庫�
   「動作」與資料源頁標題旁邊的「…」改名、移動、設權限、換擁有者與刪除（見「檢視者的工具」的「內容的管理」）；
   之前的 `/datasources` 會換到探索的「所有資料源」
 - 萃取更新：排程管理的「新增萃取更新」可以選資料源，更新伺服器上的那一份（一次）；匯入的 Tableau 工作中對象是
-  Published Data Source 的也一樣。更新成功後用到它的報表的資料警示跟著檢查
+  Published Data Source 的也一樣。更新成功後用到它的報表的資料警示跟著檢查。資料源的擁有者與所在 Project 的負責人
+  也可以自己排（2026-12-22）：選單的「重新整理萃取…」與資料源頁的「萃取更新」分頁，見「檢視者的工具」的
+  「內容的管理」
 - 桌面版發布（與 Tableau Desktop 的「發布資料源」相同）：報表中的一個資料源存成資料源套件（.tmigds：資料源的定義、
   計算欄位用到的參數與萃取，不含任何帳號密碼）上傳。新的資料源由伺服器配給網址名稱（取名稱中的英數字，沒有時用
   資料源的 id，不與現有的重複）；同一個 Project 中已經有同名的資料源時先確認要不要覆蓋；已經連到伺服器上的資料源時
@@ -1549,8 +1551,9 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
 - **資料源頁**（Tableau Server 的 data source 頁；2026-12-22；`/datasources/<資料源>`、`GET /api/datasources/{id}`；
   `web/src/DatasourcePage.tsx`）：探索清單裡資料源的名稱連到這裡。上面是導覽路徑（探索 / Project 各層 / 名稱）、
   名稱與「…」選單（見下面「內容的管理」）、擁有者、連線的種類、萃取最後更新的時間、版本與發布的人；下面是分頁
-  （後面是數量）——「用到的報表」（Tableau 的 Connected Workbooks；只列你看得到的報表）、「欄位」（名稱、角色、
-  型別、公式；要「連線」的權限）、「版本」（每一版與下載）。沒有 Tableau 那一頁的連線設定與萃取更新的分頁
+  （後面是數量）——「用到的報表」（Tableau 的 Connected Workbooks；只列你看得到的報表）、「萃取更新」（Tableau 的
+  Extract Refreshes；萃取型的資料源、能排的人才有，見下面「內容的管理」）、「欄位」（名稱、角色、型別、公式；要
+  「連線」的權限）、「版本」（每一版與下載）。沒有 Tableau 那一頁的連線設定的分頁
 - **內容的管理**（Tableau Server 內容清單的動作選單；2026-12-21 併進探索，之前報表在報表頁的一排按鈕、Project 在
   站台管理的「內容與權限」；`web/src/ContentManage.tsx`、`GET /api/manage/reports`、`GET /api/reports/{報表}/manage`，
   Project 是 `GET /api/manage/projects`、`GET /api/projects/{Project}/manage`，資料源是
@@ -1586,6 +1589,12 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
     - 權限：有「設定權限」能力的人（擁有者與 Project 的負責人都有）；Project 鎖定權限時擁有者不能改自己內容的
       權限，只剩 Project 的負責人與站台管理員
     - 刪除：有「刪除」能力的人；資料源與每一版移到報表庫的垃圾桶，用到它的報表改用報表裡的資料
+    - 萃取更新（2026-12-22；萃取型的資料源才有；`GET /api/datasources/{資料源}/extract-tasks`，
+      `web/src/ReportManage.tsx`）：站台管理員、資料源的擁有者與所在 Project 的負責人。選單的「重新整理萃取…」
+      （Tableau 的 Actions > Refresh Extracts；清單每一列與資料源頁的「…」，勾選一個資料源之後的「動作」）開對話框，
+      從站台管理員建立的排程中選一個（清單）、選完整或增量（單選），按「排程重新整理」；資料源頁的「萃取更新」
+      分頁列出已經排的（排程、更新方式、下次與上次執行、狀態），可以新增、立即執行、繼續暫停的工作與移除。
+      排的工作與站台管理員在排程管理看到的是同一個（對象是伺服器上的那一份萃取）
     - 站台管理：還擁有資料源的使用者、裡面還有資料源的 Project 不能刪除；刪除使用者或群組、群組改名時資料源的
       權限規則跟著整理
     依 Tableau 的文件做，沒寫明的是推定的，見「已知限制與待驗證」的「資料源的管理」
@@ -1600,8 +1609,9 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
     中選（只看得到名稱，看不到 email）。Project 鎖定權限時不能在報表上設定
   - 刪除：有「刪除」能力的人；報表與每一版移到報表庫的垃圾桶，站台管理員可以救回
   - 萃取更新（報表頁的「萃取更新」分頁，能排的人才有；`GET /api/reports/{報表}/extract-tasks`）：擁有者與 Project 的負責人替這份報表選站台管理員建立的
-    排程（完整或增量）、立即執行、繼續暫停的工作、移除，並看到下次執行的時間與上次執行的結果；排程本身與伺服器上的
-    資料源的萃取更新仍然只有站台管理員能設定
+    排程（完整或增量）、立即執行、繼續暫停的工作、移除，並看到下次執行的時間與上次執行的結果；排程本身仍然只有
+    站台管理員能建立（伺服器上的資料源見上面「資料源」的「萃取更新」）。新增的對話框與資料源的相同（排程的清單、
+    更新方式的單選）
   - 伺服器拒絕時（例如同一個 Project 裡已經有同名的報表），原因顯示在對話框上面，對話框不關
 - **瀏覽器分頁的標題**：檢視是「view 的名稱 - 報表的名稱」，報表頁是報表的名稱，探索是「探索」或 Project 的名稱，
   資料源頁是資料源的名稱，站台管理、我的訂閱是頁面的名稱；桌面版的視窗標題不跟著變
@@ -2776,8 +2786,8 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
     只有一部分的列可以管理時勾選的欄怎麼顯示（這裡是不能管理的那幾列留空）
   - 與 Tableau 不同的：Tableau 每一列都有「…」、做不到的動作
     是灰的，這裡一列的「…」只列出能做的（沒有就不顯示），「動作」選單才是灰的；刪除 Project 要先清空（Tableau 是
-    連同裡面的內容一起刪）；「動作」的權限一次只能設定一個項目；選單沒有「編輯活頁簿」「標籤」「顯示分頁」
-    「重新整理萃取」（萃取更新在報表頁的分頁）；「新增」只有 Project 與發布資料源，沒有上傳活頁簿（報表從桌面版
+    連同裡面的內容一起刪）；「動作」的權限一次只能設定一個項目；選單沒有「編輯活頁簿」「標籤」「顯示分頁」；
+    「重新整理萃取」只有資料源的選單有（2026-12-22），報表的萃取更新在報表頁的分頁；「新增」只有 Project 與發布資料源，沒有上傳活頁簿（報表從桌面版
     發布）、活頁簿、流程與集合；清單沒有格狀的檢視；還沒發布的 Tableau workbook 列在 Project 的頁面上是這裡
     移轉期間才有的（資料源 2026-12-22 併進這張清單，見下面「資料源的管理」）
   - 驗證到：API 的測試（`test_site_admin.py`、`test_home.py`）、Chromium 的端到端測試（`test_home_viewer.py`、
@@ -2824,13 +2834,37 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   - 與 Tableau 不同的：**鎖定權限的 Project** 在 Tableau 是在 Project 的權限對話框的 Data Sources 分頁設範本、
     套用到裡面每一個資料源，這裡 Project 沒有資料源的範本——鎖定時各資料源的權限仍然各自設定，只是限 Project 的
     負責人與站台管理員；移進鎖定的 Project 時資料源原本的規則不會被換掉；資料源頁沒有 Tableau 的連線設定
-    （Connections）、萃取更新（Extract Refreshes）與 Lineage 的分頁，萃取更新仍然只有站台管理員在排程管理設定；
+    （Connections）與 Lineage 的分頁（萃取更新的分頁見下面「資料源的萃取更新」）；
     資料源沒有我的最愛、標籤、說明文字與有效權限的檢查；換擁有者時 Tableau 會清掉內嵌的認證，這裡的資料源套件
     本來就不含帳號密碼；報表這邊的規則還是比較寬（新的擁有者不檢查站台角色、Project 的負責人只要能發布到目的地
     就能移動，見下一項）
   - 驗證到：API 的測試（`test_published_datasources.py::test_owner_and_project_leaders_manage_datasources`）、
     Chromium 的端到端測試（`test_published_datasources_viewer.py` 的兩項）、在本機的示範站台上以資料源擁有者的
     身分實際開啟清單、選單、換擁有者的對話框與資料源頁；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
+- **資料源的萃取更新（擁有者自己排）**（2026-12-22）：依說明文件「Refresh Data on a Schedule」「Quick Start: Refresh
+  Extracts on a Schedule」「Manage Tasks」與「Permission Capabilities and Templates」（
+  https://help.tableau.com/current/server/en-us/schedule_add.htm 、
+  https://help.tableau.com/current/server/en-us/qs_refresh_extracts.htm 、
+  https://help.tableau.com/current/server/en-us/task.htm 、
+  https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；對話框的樣子取自第一頁的畫面；
+  2026-12-22 讀的，**是目前版本的文件，不是 2021.2**；**沒有與 Tableau Server 並排比對**）。
+  - 文件寫明、照做的：發布的萃取型資料源與連到萃取的活頁簿可以排更新；排程由管理員在排程頁建立；在探索選「所有
+    資料源」、勾選資料源、「動作」選 Refresh Extracts，在對話框選排程、選完整或增量（完整是預設），按排程的按鈕；
+    排更新要管理員或資料擁有者的權限；管理員在工作頁可以換排程、立即執行、改優先順序與刪除
+  - **推定的**：(1) **所在 Project 的負責人也可以排**——文件寫的是「管理員或資料擁有者」，這裡與資料源其他的管理
+    動作相同（擁有者、Project 的負責人、站台管理員；負責人的站台角色要能發布）。(2) 擁有者能做的範圍——新增、
+    改完整／增量、立即執行、繼續暫停的工作、移除自己資料源的工作；優先順序只有站台管理員能設定（文件寫的是管理員
+    在工作頁改；擁有者送優先順序時伺服器拒絕，報表的也一樣）。(3) 介面文字的中文（「重新整理萃取」「排程重新整理」）沒有對過 Tableau 的繁體
+    中文介面（Tableau 的繁體中文把 extract 叫「擷取」，這個平台一律叫「萃取」）
+  - 與 Tableau 不同的：Tableau 的對話框有「立即重新整理」（Refresh Now）的分頁，沒有排程也可以更新一次——這裡的
+    「立即執行」要先有排好的工作（在「萃取更新」分頁）；Tableau 可以一次選多個資料源或活頁簿一起排，這裡一次一個；
+    **報表的選單還沒有「重新整理萃取…」**（報表的萃取更新在報表頁的分頁）；Tableau 另有 Refresh Extracts 這個能力
+    （目前版本的文件；讓不是擁有者的人觸發更新），這裡沒有這個能力；排程的清單沒有搜尋；刪除資料源時它的萃取
+    更新工作不會跟著刪除（工作會顯示找不到對象，或改成更新各報表裡併入的那一份；報表也是這樣）
+  - 驗證到：API 的測試（`test_published_datasources.py::test_owner_schedules_extract_refresh_of_own_datasource`）、
+    Chromium 的端到端測試（`test_published_datasources_viewer.py::test_owner_schedules_extract_refresh_of_datasource`）、
+    在本機的示範站台上以資料源擁有者的身分從選單排一個萃取更新並在分頁看到；排程器沒有啟動，**排的工作沒有實際
+    執行過**（執行本身是既有的功能，`test_published_datasources.py` 有測）；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
 - **報表的管理（誰能做什麼）**（2026-12-19）：依 Tableau 目前版本的文件（Permissions、Permission Capabilities，
   https://help.tableau.com/current/server/en-us/permissions.htm 、
   https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；2026-12-19 讀的是轉址後的目前版本，

@@ -269,8 +269,17 @@ MANAGE_PERMISSIONS = {
     ],
     "workbooks": PERMISSIONS["workbooks"],
 }
-ALL = {"rename": True, "move": True, "owner": True, "permissions": True, "delete": True}
+ALL = {
+    "rename": True,
+    "move": True,
+    "owner": True,
+    "permissions": True,
+    "extract": True,
+    "delete": True,
+}
 NONE = dict.fromkeys(ALL, False)
+DAILY = {"kind": "daily", "start": "06:00:00"}
+MONDAY = {"kind": "weekly", "start": "08:00:00", "weekdays": ["Monday"]}
 
 
 def test_owner_and_project_leaders_manage_datasources(
@@ -433,6 +442,110 @@ def test_extract_refresh_targets_server_datasource(
     without = Catalog.load(fixtures)
     (job,) = plan_jobs(schedules, without)
     assert [t.report.name for t in job.targets] == ["report"]
+
+
+def test_owner_schedules_extract_refresh_of_own_datasource(
+    fixtures: Path, tmp_path: Path, tdsx: Path
+) -> None:
+    """資料源頁的「萃取更新」：資料源的擁有者與所在 Project 的負責人替自己的資料源排萃取更新、立即執行與移除
+    （Tableau：排萃取更新要管理員或資料擁有者的權限；排程本身由管理員建立）。看得到但管不了的人不行。"""
+    settings = AuthSettings(
+        mode="dev",
+        directory=Directory.model_validate(MANAGE_DIRECTORY),
+        permissions=Permissions.model_validate(MANAGE_PERMISSIONS),
+    )
+    app = create_app(
+        fixtures, tmp_path / "no-web", auth=settings, store=ReportStore(tmp_path / "store")
+    )
+    amy, bob, carol, dan, erin = (
+        login(app, name) for name in ("amy", "bob", "carol", "dan", "erin")
+    )
+    source = publish(carol, tdsx)["id"]
+    key = f"pds:{source}"
+    url = f"/api/datasources/{source}/extract-tasks"
+    assert amy.patch("/api/admin/schedule-settings", json={"timezone": "Asia/Taipei"}).is_success
+    daily = amy.post(
+        "/api/admin/schedules", json={"name": "每天", "kind": "Extract", "frequency": DAILY}
+    ).json()
+    amy.post(
+        "/api/admin/schedules", json={"name": "每週一", "kind": "Subscription", "frequency": MONDAY}
+    )
+    create = {"report": key, "schedule": daily["id"], "refresh": "incremental"}
+    # 權限規則讓每個人都看得到；dan 可以發布到這個 Project、erin 是站台角色不能發布的 Project Leader，都管不了
+    everyone = {
+        "grantee": {"kind": "group", "name": "All Users"},
+        "capabilities": {"Read": "Allow"},
+    }
+    assert carol.patch(f"/api/datasources/{source}", json={"rules": [everyone]}).status_code == 200
+    for other in (bob, dan, erin):
+        assert other.get(f"/api/datasources/{source}").status_code == 200
+        assert other.get(url).status_code == 403
+        refused = other.post("/api/admin/extract-tasks", json=create)
+        assert refused.status_code == 403
+        assert "資料源的擁有者" in refused.json()["detail"]
+    assert carol.get("/api/datasources/nope/extract-tasks").status_code == 404
+    # 擁有者：可以選的只有萃取更新用的排程
+    mine = carol.get(url).json()
+    assert mine["extract"] is True and mine["timezone"] == "Asia/Taipei"
+    assert [s["name"] for s in mine["schedules"]] == ["每天"]
+    assert mine["tasks"] == []
+    created = carol.post("/api/admin/extract-tasks", json=create)
+    assert created.status_code == 201, created.text
+    (task,) = carol.get(url).json()["tasks"]
+    assert (task["schedule_name"], task["refresh"], task["target_kind"]) == (
+        "每天",
+        "incremental",
+        "datasource",
+    )
+    assert task["reports"] == [key] and task["targets"] == ["資料源：Orders"]
+    assert task["next_run"] and task["problem"] is None
+    item = f"/api/admin/extract-tasks/{task['id']}"
+    run = f"/api/admin/jobs/{task['job']}/run"
+    # 別人不能改、不能立即執行、不能移除
+    for other in (bob, dan, erin):
+        assert other.patch(item, json={"refresh": "full"}).status_code == 403
+        assert other.post(run).status_code == 403
+        assert other.delete(item).status_code == 403
+    # 擁有者改更新方式、立即執行；優先順序只有站台管理員能改。站台管理員的排程頁看得到同一個工作
+    assert carol.patch(item, json={"refresh": "full"}).json()["refresh"] == "full"
+    assert carol.patch(item, json={"priority": 10}).status_code == 403
+    assert (
+        carol.post("/api/admin/extract-tasks", json={**create, "priority": 10}).status_code == 403
+    )
+    assert amy.patch(item, json={"priority": 10}).json()["priority"] == 10
+    assert carol.post(run).status_code == 202
+    overview = amy.get("/api/admin/schedules").json()
+    assert [t["id"] for t in overview["extract_tasks"]] == [task["id"]]
+    assert amy.get(url).json()["tasks"][0]["id"] == task["id"]
+    # 報表頁的端點不接受資料源
+    assert carol.get(f"/api/reports/{key}/extract-tasks").status_code == 404
+    # 移到 dan 的 Project、交給 amy：原本的擁有者管不了，Project 的擁有者（dan）可以
+    moved = amy.patch(f"/api/datasources/{source}", json={"project": "sales", "owner": "amy"})
+    assert moved.status_code == 200, moved.text
+    assert carol.get(url).status_code == 403
+    assert carol.post(run).status_code == 403
+    assert carol.get(f"/api/datasources/{source}/manage").json()["can"] == NONE
+    assert dan.get(f"/api/datasources/{source}/manage").json()["can"]["extract"] is True
+    assert [t["id"] for t in dan.get(url).json()["tasks"]] == [task["id"]]
+    assert dan.post(run).status_code == 202
+    assert dan.delete(item).status_code == 204
+    assert dan.get(url).json()["tasks"] == []
+    # 這些都記在變更紀錄
+    actions = [c["action"] for c in amy.get("/api/admin/changes").json()]
+    assert actions.count("task.create") == 1 and actions.count("task.delete") == 1
+    assert actions.count("task.run") == 2
+
+    # Live 的資料源沒有萃取可以更新：選單沒有這一項，也排不了
+    live = write_tdsx(tmp_path / "Live.tdsx", tds(False).replace("OrdersPDS", "LiveOrders"), None)
+    other = publish(carol, live, "Live Orders")["id"]
+    assert other != source
+    can = carol.get(f"/api/datasources/{other}/manage").json()["can"]
+    assert can == {**ALL, "extract": False}
+    assert carol.get(f"/api/datasources/{other}/extract-tasks").json()["extract"] is False
+    none = carol.post(
+        "/api/admin/extract-tasks", json={"report": f"pds:{other}", "schedule": daily["id"]}
+    )
+    assert none.status_code == 422 and "不是萃取型" in none.json()["detail"]
 
 
 def test_rejects_unsafe_content_url(tmp_path: Path) -> None:

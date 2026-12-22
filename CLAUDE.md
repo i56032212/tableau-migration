@@ -205,7 +205,16 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   `GET /api/datasources/{id}/manage`，`PATCH /api/datasources/{id}` 放寬）。新的擁有者要能發布；擁有者要能發布到
   目的地才能移動，Project 的負責人只能移到自己負責的 Project；鎖定權限的 Project 裡只有負責人與站台管理員能設
   資料源的權限（Tableau 是在 Project 上設資料源的範本，這裡沒有，**做法不同**）；改名誰能做是**推定的**。站台管理
-  刪除使用者與 Project 時也看資料源。資料源的萃取更新仍然只有站台管理員能排。只在瀏覽器（Chromium）裡看過。
+  刪除使用者與 Project 時也看資料源。只在瀏覽器（Chromium）裡看過。
+  資料源的萃取更新（2026-12-22，依說明文件「Refresh Data on a Schedule」「Quick Start: Refresh Extracts on a Schedule」
+  「Manage Tasks」，對話框先看了第一頁的畫面）：資料源的擁有者、所在 Project 的負責人與站台管理員替萃取型的資料源
+  排萃取更新——選單的「重新整理萃取…」（清單每一列與資料源頁的「…」、勾選一個之後的「動作」；
+  `web/src/ReportManage.tsx` 的 `ScheduleExtractDialog`：排程的清單、完整／增量的單選）與資料源頁的「萃取更新」分頁
+  （`useExtracts`，報表頁共用）；伺服器是 `GET /api/datasources/{id}/extract-tasks`，`/api/admin/extract-tasks` 與
+  立即執行對 `pds:<資料源>` 放寬（`schedule_router` 的 `source_access`、`datasource_api.manages`）；優先順序只有
+  站台管理員能設定（報表的也是）。Project 的負責人可以排是**推定的**；沒有 Tableau 對話框的「立即重新整理」
+  （沒有排程也更新一次）、一次只能排一個、**報表的選單還沒有這一項**。只在瀏覽器（Chromium）裡看過，排的工作
+  沒有實際執行過（排程器沒有啟動）。
   報表的網址代號（2026-12-21 使用者決定）：只留名稱裡的英數字（`tmig_service.store.new_id`、`url_name`；「Superstore 銷售」
   是 `/w/superstore`，一個英數字都沒有的名稱是 `report`、`report_2`…），只影響之後發布的，已經發布的不變。
   完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、

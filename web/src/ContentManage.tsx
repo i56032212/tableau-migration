@@ -14,6 +14,7 @@ import { api, packageUrl, request } from "./api";
 import { datasourceApi, PublishDatasourceDialog } from "./Datasources";
 import { ChoiceDialog, ConfirmDialog, PromptDialog } from "./dialogs";
 import { download } from "./nav";
+import { ScheduleExtractDialog } from "./ReportManage";
 import { Modal, VersionsDialog } from "./Server";
 import type { Me, ReportDetail } from "./types";
 
@@ -26,14 +27,18 @@ import type { Me, ReportDetail } from "./types";
  * - Project：站台管理員，以及 Project 的負責人（擁有者與 Project Leader）對自己負責的（GET /api/manage/projects、
  *   GET /api/projects/<Project>/manage）；最上層的 Project 只有站台管理員能新增與刪除
  * - 資料源（伺服器上的 Published Data Source）：擁有者、Project 的負責人、有對應能力的人與站台管理員
- *   （GET /api/manage/datasources、GET /api/datasources/<資料源>/manage）
+ *   （GET /api/manage/datasources、GET /api/datasources/<資料源>/manage）；萃取型的資料源多一項「重新整理萃取…」
+ *   （替它選萃取更新的排程，ReportManage.tsx 的 ScheduleExtractDialog）
  * - 還沒發布的 Tableau workbook：站台管理員（GET /api/admin/site）
  *
  * 什麼都不能做的人看不到這些選單。
  */
 
-export type Action = "rename" | "move" | "permissions" | "owner" | "delete";
-export type Can = Record<Action, boolean>;
+/** 每一類內容都有的管理動作（一個對話框可以對多個項目做）。 */
+type CommonAction = "rename" | "move" | "permissions" | "owner" | "delete";
+/** extract：替萃取型的資料源排萃取更新（伺服器只在資料源的 can 裡給） */
+export type Action = CommonAction | "extract";
+export type Can = Record<CommonAction, boolean> & { extract?: boolean };
 
 /** 可以管理的內容：Project、報表庫的報表、資料源、Tableau 匯入但還沒發布的 workbook（只有權限）。 */
 export interface Target {
@@ -129,8 +134,14 @@ const ACTIONS: [Action, string][] = [
   ["move", "移動…"],
   ["permissions", "權限…"],
   ["owner", "變更擁有者…"],
+  ["extract", "重新整理萃取…"],
   ["delete", "刪除…"],
 ];
+/** 一次只能對一個項目做的動作，與選了多個時的說明。 */
+const ONE_AT_A_TIME: Partial<Record<Action, string>> = {
+  permissions: "權限一次只能設定一個項目",
+  extract: "萃取更新一次只能排一個項目",
+};
 const PERMISSIONS_ONLY: Can = { rename: false, move: false, permissions: true, owner: false, delete: false };
 
 type Dialog =
@@ -266,19 +277,19 @@ export function useContentManage({
     return items;
   };
   const bulkItems = (targets: Target[]): MenuItem[] =>
-    // Tableau 選取多個時的「動作」沒有重新命名；權限一次只能設定一個
-    ACTIONS.filter(([action]) => action !== "rename").map(([action, label]) => {
-      const one = action === "permissions" && targets.length !== 1;
+    // Tableau 選取多個時的「動作」沒有重新命名；權限與萃取更新一次只能設定一個。「重新整理萃取…」只有選的都是
+    // 資料源時才列出來（報表的萃取更新在報表頁的分頁）
+    ACTIONS.filter(
+      ([action]) =>
+        action !== "rename" && (action !== "extract" || targets.every((target) => target.kind === "datasource")),
+    ).map(([action, label]) => {
+      const one = targets.length !== 1 ? ONE_AT_A_TIME[action] : undefined;
       const allowed = targets.every((target) => can(target)?.[action]);
       return {
         label,
         danger: action === "delete",
-        disabled: one || !allowed,
-        title: one
-          ? "權限一次只能設定一個項目"
-          : allowed
-            ? undefined
-            : "選取的項目中有你不能做這個動作的",
+        disabled: !!one || !allowed,
+        title: one ?? (allowed ? undefined : "選取的項目中有你不能做這個動作的"),
         onSelect: open(action, targets),
       };
     });
@@ -308,18 +319,31 @@ export function useContentManage({
   let shown: React.ReactNode = null;
   if (dialog?.kind === "action") {
     const { action, targets } = dialog;
-    shown = (
-      <ActionDialog
-        action={action}
-        targets={targets}
-        site={site}
-        parents={(id) => projects.projects[id]?.parent}
-        admin={admin}
-        username={me.user?.username ?? ""}
-        run={(work, done) => run(work, done, { action, targets })}
-        onClose={close}
-      />
-    );
+    const target = targets[0];
+    if (action !== "extract")
+      shown = (
+        <ActionDialog
+          action={action}
+          targets={targets}
+          site={site}
+          parents={(id) => projects.projects[id]?.parent}
+          admin={admin}
+          username={me.user?.username ?? ""}
+          run={(work, done) => run(work, done, { action, targets })}
+          onClose={close}
+        />
+      );
+    else if (target)
+      shown = (
+        <ScheduleExtractDialog
+          content={{ kind: "datasource", id: target.id }}
+          name={target.name}
+          onClose={close}
+          onSubmit={(work, schedule) =>
+            run(work, `已排程「${target.name}」的萃取更新：${schedule}`, { action, targets })
+          }
+        />
+      );
   } else if (dialog?.kind === "new-project") {
     const parent = dialog.parent ? projects.projects[dialog.parent] : undefined;
     shown = (
@@ -400,7 +424,7 @@ function ActionDialog({
   run,
   onClose,
 }: {
-  action: Action;
+  action: CommonAction;
   targets: Target[];
   /** 站台的資料（站台管理員才有）：還沒發布的 Tableau workbook 的權限 */
   site: Site | null;

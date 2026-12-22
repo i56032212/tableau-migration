@@ -735,6 +735,12 @@ button.cap:hover, button.cap:focus-visible, .modal-body table button.cap:hover, 
 button.danger-link { color: var(--error); }
 .admin-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 .admin-field input, .admin-field select { font: inherit; padding: 3px 6px; }
+/* 排萃取更新的對話框（Tableau 的 Refresh Extracts）：排程的清單與更新方式的單選 */
+.admin-field select.schedule-list { padding: 2px; }
+.admin-field select.schedule-list option { padding: 3px 6px; }
+fieldset.refresh-type { border: none; padding: 0; margin: 0 0 10px; display: flex; flex-direction: column; gap: 4px; }
+fieldset.refresh-type legend { padding: 0; margin-bottom: 4px; }
+fieldset.refresh-type label { display: inline-flex; align-items: center; gap: 6px; }
 .checklist { display: flex; flex-direction: column; gap: 4px; max-height: 360px; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; margin-top: 6px; }
 .admin-section h3 { font-size: 14px; margin: 18px 0 8px; }
 .admin-section h3:first-of-type { margin-top: 4px; }
