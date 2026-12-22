@@ -77,7 +77,7 @@ def test_viewer_tools(tmp_path: Path) -> None:
         expect(page.locator(".explore-table tbody .name-cell a")).to_have_text(["Monthly Profit"])
         page.get_by_label("搜尋報表").fill("沒有這個")
         expect(page.locator(".search-summary")).to_contain_text(
-            "搜尋「沒有這個」：找不到符合的報表或檢視"
+            "搜尋「沒有這個」：找不到符合的報表、檢視或資料源"
         )
         page.get_by_label("搜尋報表").fill("")
 
