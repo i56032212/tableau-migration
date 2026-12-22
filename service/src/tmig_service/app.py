@@ -711,7 +711,9 @@ def create_app(
                         )
                 return found
 
-            app.include_router(admin_router(site, store, rights, authenticator.identity))
+            app.include_router(
+                admin_router(site, store, rights, authenticator.identity, workspace.datasources)
+            )
             app.include_router(
                 alert_router(
                     AlertStore(store.root),
@@ -914,8 +916,8 @@ def create_app(
     @app.get("/api/home/projects")
     def home_projects(user: User) -> list[dict[str, Any]]:
         """探索依 Project 瀏覽（發布用的 Project 清單是 /api/projects，見 tmig_service.publishing）：登入者看得到的
-        報表所在的 Project 與它們的上層（上層在前），附擁有者。站台管理員看得到全部的 Project，Project 的
-        負責人（擁有者與 Project Leader）看得到自己負責的——沒有報表的也要能管理；其他人看不到沒有報表的
+        報表與資料源所在的 Project 與它們的上層（上層在前），附擁有者。站台管理員看得到全部的 Project，Project 的
+        負責人（擁有者與 Project Leader）看得到自己負責的——沒有內容的也要能管理；其他人看不到沒有內容的
         Project（Tableau 依 Project 本身的權限列出，這裡沒有另外判斷 Project 的檢視權限）。"""
         everything = user is not None and (user.site_role or "") in ADMIN_ROLES
         used: set[str] = set()
@@ -929,6 +931,14 @@ def create_app(
             entry = tableau_entry(loaded)
             if entry is not None and entry.project:
                 used.add(entry.project)
+        if workspace.datasources is not None and not everything:
+            from tmig_service.datasource_api import may
+
+            used.update(
+                record.project
+                for record in workspace.datasources.records()
+                if may(permissions, user, record, "Read")
+            )
         known = {p.id: p for p in rights.projects()}
         shown: set[str] = set(known) if everything else set()
         for project_id in used:

@@ -14,8 +14,18 @@ import {
 } from "./adminList";
 import { api, errorText } from "./api";
 import { type Target, useContentManage } from "./ContentManage";
-import { datasourceApi } from "./Datasources";
-import { explorePath, Link, navigate, projectTrail, redirect, reportPath, usePageTitle, viewPath } from "./nav";
+import { type DatasourceItem, datasourceApi } from "./Datasources";
+import {
+  datasourcePath,
+  explorePath,
+  Link,
+  navigate,
+  projectTrail,
+  redirect,
+  reportPath,
+  usePageTitle,
+  viewPath,
+} from "./nav";
 import { useReportExtracts } from "./ReportManage";
 import { formatTime } from "./Server";
 import type { DatasourceSummary, Me, ProjectInfo, WorkbookSummary } from "./types";
@@ -248,12 +258,12 @@ const SORTS: { value: SortColumn; label: string }[] = [
 /** 第一次依這一欄排序時的方向：修改時間與檢視次數是大的在前 */
 const DESCENDING: Record<SortColumn, boolean> = { name: false, owner: false, modified: true, visits: true };
 
-type ContentType = "projects" | "workbooks" | "views";
+type ContentType = "projects" | "workbooks" | "views" | "datasources";
 
 interface Row {
   key: string;
   /** tableau：Tableau 匯入、還沒發布到這裡的 workbook（只有站台管理員在 Project 的頁面看得到，用來設權限） */
-  kind: "project" | "workbook" | "tableau" | ViewKind;
+  kind: "project" | "workbook" | "tableau" | "datasource" | ViewKind;
   name: string;
   /** 連到哪裡；還沒發布的 workbook 沒有地方可以連 */
   to?: string;
@@ -264,8 +274,11 @@ interface Row {
   owner?: string | null;
   modified?: string | null;
   visits?: number | null;
-  /** 裡面有什麼（Project 的報表數、報表的檢視數） */
+  /** 裡面有什麼（Project 的報表數、報表的檢視數；資料源是用到它的報表數） */
   contents?: string;
+  /** 資料源：連線的種類，與萃取最後更新的時間（Live 連線沒有） */
+  connection?: string;
+  refreshed?: string | null;
   unsupported?: number;
   /** 我的最愛的對象 */
   favorite?: { report: string; view: string | null };
@@ -277,6 +290,7 @@ const KIND_NAMES: Record<Row["kind"], string> = {
   project: "Project",
   workbook: "報表",
   tableau: "報表",
+  datasource: "資料源",
   dashboard: "dashboard",
   story: "Story",
   worksheet: "工作表",
@@ -285,6 +299,7 @@ const KIND_ICONS: Record<Row["kind"], IconName> = {
   project: "project",
   workbook: "workbook",
   tableau: "workbook",
+  datasource: "datasource",
   dashboard: "view",
   story: "view",
   worksheet: "view",
@@ -292,16 +307,16 @@ const KIND_ICONS: Record<Row["kind"], IconName> = {
 
 /**
  * 探索（Tableau Server 的 Explore）：最上層依內容類型列出（最上層的 Project、所有報表、所有檢視、所有資料源），
- * 點 Project 一層一層進去；清單可以排序，上方的搜尋框邊打邊找全部的報表與檢視。能管理內容的人（報表的擁有者、
- * Project 的負責人、站台管理員）在清單上勾選後用「動作」一次處理多個，或用每一列名稱後面的「…」；「新增」建立
- * Project（站台管理員）與發布資料源。
+ * 點 Project 一層一層進去（裡面的 Project、報表與資料源列在同一張清單）；清單可以排序，上方的搜尋框邊打邊找全部的
+ * 報表、檢視與資料源。能管理內容的人（報表與資料源的擁有者、Project 的負責人、站台管理員）在清單上勾選後用「動作」
+ * 一次處理多個，或用每一列名稱後面的「…」；「新增」建立 Project 與發布資料源。
  */
 export function ExplorePage({ me, search: locationSearch }: { me: Me; search: string }) {
   const [workbooks, setWorkbooks] = useState<WorkbookSummary[] | null>(null);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
-  // 看得到的 Published Data Source 數；伺服器沒有資料源庫、沒有登入的人時為 null（不列這一類）
-  const [sources, setSources] = useState<number | null>(null);
+  // 看得到的 Published Data Source；伺服器沒有資料源庫、沒有登入的人時為 null（不列這一類）
+  const [sources, setSources] = useState<DatasourceItem[] | null>(null);
   const { favorites, has, toggle } = useFavorites(!!me.user);
   const [sort, setSort] = useState<{ column: SortColumn; descending: boolean }>(() => {
     const saved = window.localStorage.getItem(SORT_KEY);
@@ -323,7 +338,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
     if (me.user)
       datasourceApi
         .list()
-        .then((items) => setSources(items.length))
+        .then(setSources)
         .catch(() => setSources(null));
   }, [me.user, revision]);
 
@@ -354,12 +369,13 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
   }, [forget, locationSearch]);
   const asked = params.get("type");
   const type: ContentType =
-    asked === "projects" || asked === "workbooks" || asked === "views"
+    asked === "projects" || asked === "workbooks" || asked === "views" || (asked === "datasources" && me.user)
       ? asked
       : projects.length > 0
         ? "projects"
         : "workbooks";
   const all = workbooks ?? [];
+  const published = sources ?? [];
   const sortable = all.reduce(
     (found, wb) => ({
       name: true,
@@ -367,7 +383,8 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
       modified: found.modified || !!wb.modified_at,
       visits: found.visits || (wb.visits !== null && wb.visits !== undefined),
     }),
-    { name: true, owner: false, modified: false, visits: false },
+    // 資料源都有擁有者與發布的時間
+    { name: true, owner: published.length > 0, modified: published.length > 0, visits: false },
   );
   const column: SortColumn = sortable[sort.column] ? sort.column : "name";
   const descending = sortable[sort.column] ? sort.descending : false;
@@ -418,6 +435,24 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
     favorite: { report: wb.id, view: null },
     target: reportTarget(wb),
   });
+  const sourceRow = (item: DatasourceItem): Row => ({
+    key: `datasource:${item.id}`,
+    kind: "datasource",
+    name: item.name,
+    to: datasourcePath(item.id),
+    project: { id: item.project, name: projects.find((p) => p.id === item.project)?.name ?? item.project_path },
+    owner: item.owner,
+    modified: item.published_at,
+    contents: `用於 ${item.used_by.length} 份報表`,
+    connection: item.connection,
+    refreshed: item.refreshed_at,
+    target: {
+      kind: "datasource",
+      id: item.id,
+      name: item.name,
+      source: { version: item.version, can_download: !!item.can.ExportXml },
+    },
+  });
   const viewRows = (wb: WorkbookSummary): Row[] =>
     viewsOf(wb).map((view) => ({
       key: `view:${wb.id}:${view.id}`,
@@ -433,9 +468,10 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
 
   let rows: Row[];
   if (query) {
-    // 搜尋：全部的報表（名稱、擁有者、Project 的名稱）與檢視（名稱），不限目前的 Project
+    // 搜尋：全部的報表（名稱、擁有者、Project 的名稱）、資料源（名稱、擁有者）與檢視（名稱），不限目前的 Project
     rows = [
       ...all.filter((wb) => matches(wb.name) || matches(wb.owner) || matches(wb.project_name)).map(reportRow),
+      ...published.filter((item) => matches(item.name) || matches(item.owner)).map(sourceRow),
       ...all.flatMap(viewRows).filter((row) => matches(row.name)),
     ];
   } else if (project) {
@@ -455,15 +491,18 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
             target: { kind: "tableau", id: w.id, name: w.name },
           }),
         ),
+      ...published.filter((item) => item.project === project.id).map(sourceRow),
     ];
   } else if (type === "projects") {
     rows = projects.filter((p) => !p.parent).map(projectRow);
   } else if (type === "views") {
     rows = all.flatMap(viewRows);
+  } else if (type === "datasources") {
+    rows = published.map(sourceRow);
   } else {
     rows = all.map(reportRow);
   }
-  const rank = (row: Row) => ({ project: 0, workbook: 1, tableau: 2 })[row.kind as string] ?? 3;
+  const rank = (row: Row) => ({ project: 0, workbook: 1, tableau: 2, datasource: 3 })[row.kind as string] ?? 4;
   const byName = (a: Row, b: Row) => a.name.localeCompare(b.name, "zh-Hant");
   const compare: Record<SortColumn, (a: Row, b: Row) => number> = {
     name: byName,
@@ -473,7 +512,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
   };
   rows.sort(
     (a, b) =>
-      // Project 在前、報表其次（還沒發布的在發布了的後面）、檢視最後；沒有擁有者的排在最後
+      // Project 在前、報表其次（還沒發布的在發布了的後面）、再來是資料源、檢視最後；沒有擁有者的排在最後
       rank(a) - rank(b) ||
       (column === "owner" ? Number(!a.owner) - Number(!b.owner) : 0) ||
       compare[column](a, b) * (descending ? -1 : 1) ||
@@ -481,7 +520,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
   );
 
   const starred = favorites !== null && rows.some((r) => r.favorite);
-  // 每一列的「…」選單，與可以勾選的列（Project 與報表庫的報表中，登入者至少能做一件事的）
+  // 每一列的「…」選單，與可以勾選的列（Project、報表庫的報表與資料源中，登入者至少能做一件事的）
   const menus = new Map(rows.map((r) => [r.key, r.target ? manage.rowItems(r.target) : []]));
   const showMenu = rows.some((r) => (menus.get(r.key)?.length ?? 0) > 0);
   const selectable = rows.filter((r) => r.target && r.target.kind !== "tableau" && manage.can(r.target));
@@ -493,6 +532,8 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
   const showProject = !project && rows.some((r) => r.project);
   const showReport = rows.some((r) => r.report);
   const showContents = rows.some((r) => r.contents);
+  // 只有資料源的清單（「所有資料源」）多列連線與萃取更新的時間（Tableau 的 Connects to 與 Live／Last extract）
+  const showConnection = rows.length > 0 && rows.every((r) => r.kind === "datasource");
   // 清單裡沒有一列有值的欄不列（Project 沒有擁有者與修改時間、檢視沒有各自的檢視次數）
   const showOwner = rows.some((r) => r.owner);
   const showModified = rows.some((r) => r.modified);
@@ -502,6 +543,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
     projects: projects.filter((p) => !p.parent).length,
     workbooks: all.length,
     views: all.reduce((n, wb) => n + viewsOf(wb).length, 0),
+    datasources: published.length,
   };
   usePageTitle(project && !query ? project.name : "探索");
   const clear = () => {
@@ -552,19 +594,20 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
             aria-label="內容類型"
             className="content-type"
             value={type}
-            onChange={(e) => navigate(e.target.value === "datasources" ? "/datasources" : `/explore?type=${e.target.value}`)}
+            onChange={(e) => navigate(`/explore?type=${e.target.value}`)}
           >
             {projects.length > 0 && <option value="projects">最上層的 Project（{counts.projects}）</option>}
             <option value="workbooks">所有報表（{counts.workbooks}）</option>
             <option value="views">所有檢視（{counts.views}）</option>
-            {sources !== null && <option value="datasources">所有資料源（{sources}）</option>}
+            {sources !== null && <option value="datasources">所有資料源（{counts.datasources}）</option>}
           </select>
         )}
       </div>
       {error && <p className="error">無法連到查詢服務：{error}</p>}
       {query && (
         <p className="search-summary">
-          搜尋「{text}」：{rows.length > 0 ? `${rows.length} 筆` : "找不到符合的報表或檢視"}
+          搜尋「{text}」：
+          {rows.length > 0 ? `${rows.length} 筆` : `找不到符合的報表${sources !== null ? "、檢視或資料源" : "或檢視"}`}
           <button type="button" className="link" onClick={clear}>
             清除搜尋
           </button>
@@ -603,7 +646,10 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
       {!query && project && rows.length === 0 && (
         <p className="hint">{projectItems.length > 0 ? "這個 Project 裡還沒有內容。" : "這個 Project 裡沒有你可以看的內容。"}</p>
       )}
-      {!query && !project && workbooks?.length === 0 && rows.length === 0 && (
+      {!query && !project && type === "datasources" && sources?.length === 0 && (
+        <p className="hint">還沒有發布到伺服器的資料源。</p>
+      )}
+      {!query && !project && type !== "datasources" && workbooks?.length === 0 && rows.length === 0 && (
         <p className="hint">
           {me.mode === "none" ? "fixtures 中沒有報表。" : "沒有可以檢視的報表；請向報表的擁有者申請權限。"}
         </p>
@@ -621,6 +667,8 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
                 {showMenu && <th className="row-actions" aria-label="動作" />}
                 <th>類型</th>
                 {showContents && <th>內容</th>}
+                {showConnection && <th>連線</th>}
+                {showConnection && <th>萃取更新</th>}
                 {showReport && <th>報表</th>}
                 {showProject && <th>Project</th>}
                 {showOwner && (
@@ -649,6 +697,7 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
                   data-report={row.kind === "workbook" ? row.favorite?.report : undefined}
                   data-project={row.kind === "project" ? row.key.slice("project:".length) : undefined}
                   data-workbook={row.kind === "tableau" ? row.key.slice("tableau:".length) : undefined}
+                  data-datasource={row.kind === "datasource" ? row.key.slice("datasource:".length) : undefined}
                 >
                   {selectable.length > 0 &&
                     (selectableKeys.has(row.key) ? (
@@ -691,8 +740,10 @@ export function ExplorePage({ me, search: locationSearch }: { me: Me; search: st
                     ) : (
                       <td className="row-actions" />
                     ))}
-                  <td>{KIND_NAMES[row.kind]}</td>
-                  {showContents && <td>{row.contents ?? ""}</td>}
+                  <td className="nowrap">{KIND_NAMES[row.kind]}</td>
+                  {showContents && <td className="nowrap">{row.contents ?? ""}</td>}
+                  {showConnection && <td className="nowrap">{row.connection ?? ""}</td>}
+                  {showConnection && <td className="nowrap">{row.refreshed ? formatTime(row.refreshed) : "—"}</td>}
                   {showReport && <td>{row.report && <Link to={reportPath(row.report.id)}>{row.report.name}</Link>}</td>}
                   {showProject && <td>{row.project && <Link to={explorePath(row.project.id)}>{row.project.name}</Link>}</td>}
                   {showOwner && <td>{row.owner ?? ""}</td>}

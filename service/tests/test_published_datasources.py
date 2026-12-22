@@ -199,8 +199,8 @@ def test_publish_permissions_and_shared_data(fixtures: Path, tmp_path: Path, tds
     assert bob.get("/api/datasources").json() == []
     assert bob.get(f"/api/datasources/{first['id']}/versions/1/download").status_code == 404
     assert carol.get(f"/api/datasources/{first['id']}/versions/1/download").status_code == 200
-    # 改名、移動、換擁有者只有管理員；刪除後報表改回自己的資料
-    assert carol.patch(f"/api/datasources/{first['id']}", json={"name": "x"}).status_code == 403
+    # 改名：擁有者自己可以（細節見 test_owner_and_project_leaders_manage_datasources）；刪除後報表改回自己的資料
+    assert carol.patch(f"/api/datasources/{first['id']}", json={"name": "x"}).status_code == 200
     assert (
         amy.patch(
             f"/api/datasources/{first['id']}", json={"name": "訂單", "owner": "carol"}
@@ -212,6 +212,195 @@ def test_publish_permissions_and_shared_data(fixtures: Path, tmp_path: Path, tds
     assert total_sales(carol, ws) == pytest.approx(before)
     actions = [c["action"] for c in amy.get("/api/admin/changes").json()]
     assert actions[:3] == ["datasource.delete", "datasource.update", "datasource.update"]
+
+
+MANAGE_DIRECTORY = {
+    "users": [
+        {"name": "amy", "site_role": "SiteAdministratorCreator", "groups": ["All Users"]},
+        {"name": "bob", "site_role": "Viewer", "groups": ["All Users"]},
+        {"name": "carol", "site_role": "Creator", "groups": ["All Users", "Analysts"]},
+        {"name": "dan", "site_role": "ExplorerCanPublish", "groups": ["All Users"]},
+        {"name": "erin", "site_role": "Explorer", "groups": ["All Users"]},
+    ]
+}
+ANALYSTS_PUBLISH = {
+    "grantee": {"kind": "group", "name": "Analysts"},
+    "capabilities": {"Read": "Allow", "Write": "Allow"},
+}
+MANAGE_PERMISSIONS = {
+    "projects": [
+        {
+            "id": "default",
+            "name": "預設",
+            "owner": "amy",
+            "rules": [
+                ANALYSTS_PUBLISH,
+                # dan 可以發布到這裡，但不是這裡的負責人；erin 是 Project Leader，站台角色不能發布
+                {
+                    "grantee": {"kind": "user", "name": "dan"},
+                    "capabilities": {"Read": "Allow", "Write": "Allow"},
+                },
+                {
+                    "grantee": {"kind": "user", "name": "erin"},
+                    "capabilities": {"ProjectLeader": "Allow"},
+                },
+            ],
+        },
+        {"id": "sales", "name": "Sales", "owner": "dan", "rules": [ANALYSTS_PUBLISH]},
+        {"id": "north", "name": "華北", "parent": "sales", "owner": "amy"},
+        {
+            "id": "finance",
+            "name": "Finance",
+            "owner": "amy",
+            "rules": [
+                {
+                    "grantee": {"kind": "group", "name": "Analysts"},
+                    "capabilities": {"Read": "Allow"},
+                }
+            ],
+        },
+        {
+            "id": "locked",
+            "name": "Locked",
+            "owner": "dan",
+            "content_permissions": "LockedToProject",
+            "rules": [ANALYSTS_PUBLISH],
+        },
+    ],
+    "workbooks": PERMISSIONS["workbooks"],
+}
+ALL = {"rename": True, "move": True, "owner": True, "permissions": True, "delete": True}
+NONE = dict.fromkeys(ALL, False)
+
+
+def test_owner_and_project_leaders_manage_datasources(
+    fixtures: Path, tmp_path: Path, tdsx: Path
+) -> None:
+    """資料源的擁有者、所在 Project 的負責人與站台管理員管理資料源（Tableau 的「Manage Content Ownership」與
+    Permissions 的「Move content」）：改名、移動、換擁有者、設權限、刪除，以及探索清單用的兩個 API。"""
+    settings = AuthSettings(
+        mode="dev",
+        directory=Directory.model_validate(MANAGE_DIRECTORY),
+        permissions=Permissions.model_validate(MANAGE_PERMISSIONS),
+    )
+    app = create_app(
+        fixtures, tmp_path / "no-web", auth=settings, store=ReportStore(tmp_path / "store")
+    )
+    amy, bob, carol, dan, erin = (
+        login(app, name) for name in ("amy", "bob", "carol", "dan", "erin")
+    )
+    source = publish(carol, tdsx)["id"]
+    url = f"/api/datasources/{source}"
+
+    def can(client: TestClient) -> dict:
+        return client.get(f"{url}/manage").json()["can"]
+
+    def patch(client: TestClient, **body: object) -> int:
+        return client.patch(url, json=body).status_code
+
+    # 探索的清單：擁有者與站台管理員都可以做；看得到但管不了的人不列
+    assert carol.get("/api/manage/datasources").json() == {source: ALL}
+    assert amy.get("/api/manage/datasources").json() == {source: ALL}
+    assert bob.get("/api/manage/datasources").json() == {}
+    assert dan.get("/api/manage/datasources").json() == {}
+    assert bob.get(f"{url}/manage").json() == {"can": NONE}
+    # 站台角色不能發布的 Project Leader：改名、移動、換擁有者都不行
+    leader = erin.get("/api/manage/datasources").json()[source]
+    assert (leader["rename"], leader["move"], leader["owner"]) == (False, False, False)
+    assert patch(erin, name="x") == 403 and patch(erin, owner="dan") == 403
+
+    # 做動作要用的清單：可以移去的是能發布的 Project；擁有者只能是站台角色能發布的人
+    info = carol.get(f"{url}/manage").json()
+    assert info["can"] == ALL
+    assert (info["name"], info["project_path"], info["owner"]) == ("Orders", "預設", "carol")
+    assert info["locked"] is False
+    assert [p["path"] for p in info["projects"]] == ["Locked", "Sales"]
+    assert [u["name"] for u in info["owners"]] == ["amy", "carol", "dan"]
+    assert [u["name"] for u in info["users"]] == ["amy", "bob", "carol", "dan", "erin"]
+    assert "email" not in info["users"][0]
+    assert info["capabilities"]["Connect"] == "連線"
+    assert [r["grantee"]["name"] for r in info["rules"]] == ["All Users"]
+
+    # 擁有者：改名；新的擁有者要能發布；只能移到自己能發布的 Project
+    assert patch(carol, name="訂單") == 200
+    assert patch(carol, owner="bob") == 422 and patch(carol, owner="erin") == 422
+    assert patch(carol, owner="nobody") == 422
+    assert patch(carol, project="finance") == 403
+    assert patch(carol, project="missing") == 422
+    assert patch(carol, project="sales") == 200
+    assert carol.get(url).json()["project_path"] == "Sales"
+
+    # Project 的負責人（dan 是 Sales 的擁有者）：全部可以做，但只能在自己負責的 Project 之間移動——
+    # 「預設」他可以發布，不是負責人，所以不行
+    assert can(dan) == ALL
+    assert [p["path"] for p in dan.get(f"{url}/manage").json()["projects"]] == [
+        "Locked",
+        "Sales / 華北",
+    ]
+    assert patch(dan, project="default") == 403
+    assert patch(dan, project="north") == 200
+    assert patch(dan, owner="dan") == 200
+    # 交出去之後，原本的擁有者除非另外有權限，就管不了了
+    assert can(carol) == NONE
+    assert carol.get("/api/manage/datasources").json() == {}
+    assert patch(carol, name="y") == 403 and patch(carol) == 403
+    assert carol.delete(url).status_code == 403
+
+    # 鎖定權限的 Project：擁有者不能改自己內容的權限，Project 的負責人與站台管理員可以
+    assert patch(dan, project="locked") == 200
+    assert patch(dan, owner="carol") == 200
+    mine = carol.get(f"{url}/manage").json()
+    assert mine["locked"] is True and "rules" not in mine
+    assert mine["can"] == {**ALL, "permissions": False}
+    rules = [
+        {
+            "grantee": {"kind": "group", "name": "Analysts"},
+            "capabilities": {"Read": "Allow", "Connect": "Allow"},
+        }
+    ]
+    denied = carol.patch(url, json={"rules": rules})
+    assert denied.status_code == 403 and "鎖定權限" in denied.json()["detail"]
+    assert can(dan)["permissions"] is True
+    assert patch(dan, rules=rules) == 200 and patch(amy, rules=rules) == 200
+    # 規則只列 Analysts：bob 看不到了
+    assert bob.get(url).status_code == 404 and bob.get(f"{url}/manage").status_code == 404
+
+    # 同一個 Project 裡不能有同名的資料源
+    second = write_tdsx(
+        tmp_path / "another.tdsx",
+        tds(True).replace("id='OrdersPDS'", "id='Another'"),
+        tdsx.parent / "pds.hyper",
+    )
+    published = dan.post(
+        "/api/datasources/publish",
+        params={"name": "另一份", "project": "sales"},
+        content=second.read_bytes(),
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert published.status_code == 200, published.text
+    other = published.json()["id"]
+    assert other != source
+    clash = dan.patch(f"/api/datasources/{other}", json={"name": "訂單", "project": "locked"})
+    assert clash.status_code == 409 and "已經有名為「訂單」的資料源" in clash.json()["detail"]
+    assert dan.patch(f"/api/datasources/{other}", json={"project": "locked"}).status_code == 200
+
+    # 站台管理：還擁有資料源的使用者、裡面還有資料源的 Project 不能刪除；刪掉群組時資料源的規則一併拿掉
+    owning = amy.delete("/api/admin/users/carol")
+    assert owning.status_code == 422 and "資料源「訂單」" in owning.json()["detail"]
+    holding = amy.delete("/api/admin/projects/locked")
+    assert holding.status_code == 422 and "資料源「訂單」" in holding.json()["detail"]
+    assert amy.delete("/api/admin/groups/Analysts").status_code == 204
+    assert amy.get(url).json()["rules"] == []
+
+    # 修改紀錄；刪除（擁有者）
+    changes = [c for c in amy.get("/api/admin/changes").json() if c["target"] == source]
+    # 發布一次；改名、移動三次、換擁有者兩次、設權限兩次
+    assert sorted(c["action"] for c in changes) == [
+        "datasource.publish",
+        *["datasource.update"] * 8,
+    ]
+    assert carol.delete(url).status_code == 204
+    assert amy.get("/api/manage/datasources").json() == {other: ALL}
 
 
 def test_extract_refresh_targets_server_datasource(

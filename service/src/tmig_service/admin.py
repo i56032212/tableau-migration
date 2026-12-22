@@ -44,6 +44,7 @@ from tmig.access.permissions import (
 )
 from tmig.planner.identity import Identity
 from tmig_service.access import Rights
+from tmig_service.datasources import DatasourceRecord, DatasourceStore
 from tmig_service.site import (
     ALL_USERS,
     CONTENT_PERMISSIONS,
@@ -183,8 +184,14 @@ def admin_router(
     store: ReportStore,
     rights: Rights,
     current_user: Callable[[Request], Identity | None],
+    datasources: DatasourceStore | None = None,
 ) -> APIRouter:
+    """datasources：伺服器上的 Published Data Source（擁有內容的使用者、裡面還有內容的 Project 不能刪除，
+    刪除或改名的對象也要從資料源的權限規則拿掉）。"""
     router = APIRouter()
+
+    def sources() -> list[DatasourceRecord]:
+        return datasources.records() if datasources is not None else []
 
     def actor(request: Request) -> Identity:
         user = current_user(request)
@@ -261,6 +268,7 @@ def admin_router(
         found = [f"Project「{p.name}」" for p in data.projects if (p.owner or "").casefold() == key]
         found += [f"報表「{r.name}」" for r in store.records() if r.owner.casefold() == key]
         found += [f"報表「{w.name}」" for w in data.workbooks if (w.owner or "").casefold() == key]
+        found += [f"資料源「{d.name}」" for d in sources() if d.owner.casefold() == key]
         return found
 
     def locked(data: SiteData, project_id: str) -> bool:
@@ -542,6 +550,7 @@ def admin_router(
             content = [f"Project「{p.name}」" for p in data.children(project_id)]
             content += [f"報表「{r.name}」" for r in store.records() if r.project == project_id]
             content += [f"報表「{w.name}」" for w in data.workbooks if w.project == project_id]
+            content += [f"資料源「{d.name}」" for d in sources() if d.project == project_id]
             if content:
                 raise SiteError(f"Project 中還有內容，先移走或刪除：{'、'.join(content[:10])}")
             if len(data.projects) == 1:
@@ -722,11 +731,16 @@ def admin_router(
         return find_user(data, name, domain).model_dump()
 
     def store_rules(fn: Callable[[list[Rule]], list[Rule]]) -> None:
-        """報表庫中各報表自己的權限（沒有沿用 Tableau workbook 權限的報表）。"""
+        """報表庫中各報表自己的權限（沒有沿用 Tableau workbook 權限的報表），與資料源的權限。"""
         for record in store.records():
             rules = fn(record.rules)
             if rules != record.rules:
                 store.update(record.id, {"rules": rules})
+        if datasources is not None:
+            for source in datasources.records():
+                rules = fn(source.rules)
+                if rules != source.rules:
+                    datasources.update(source.id, {"rules": rules})
 
     @router.delete("/api/admin/users/{name}", status_code=204)
     def delete_user(name: str, request: Request, domain: str | None = None) -> None:

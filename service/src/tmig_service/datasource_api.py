@@ -6,10 +6,17 @@
   ``datasource=<id>`` 覆蓋那個資料源；沒有時依 Project 與名稱，已經有同名的資料源時回應 409
   （``{"error": "exists"}``），``overwrite=true`` 時覆蓋它
 - ``GET    /api/datasources/{id}``：連線、欄位、每一版
-- ``PATCH  /api/datasources/{id}``：改名、移到其他 Project、換擁有者（站台管理員）；權限（管理員、擁有者、
-  Project Leader、有「設定權限」的人）
+- ``PATCH  /api/datasources/{id}``：改名、換擁有者（擁有者、所在 Project 的負責人、站台管理員；新的擁有者的
+  站台角色要能發布）、移到其他 Project（擁有者要能發布到目的地，Project 的負責人只能移到自己負責的另一個
+  Project，站台管理員都可以）、權限（管理員、擁有者、Project 的負責人、有「設定權限」的人；Project 鎖定權限時
+  只有 Project 的負責人與站台管理員）
 - ``DELETE /api/datasources/{id}``：刪除（移到報表庫的 trash/；管理員、擁有者、有「刪除」的人）
 - ``GET    /api/datasources/{id}/versions/{n}/download``：下載 .tdsx（「下載」）
+- ``GET    /api/manage/datasources``：登入者對每一個資料源能做的管理動作（探索的清單每一列的動作選單）
+- ``GET    /api/datasources/{id}/manage``：登入者對一個資料源能做的事，與做這些事要用的清單
+
+誰能換擁有者、誰能移動依 Tableau 的說明文件（Manage Content Ownership、Permissions 的 Move content）；改名
+文件沒有寫明要什麼權限，推定與換擁有者相同。
 """
 
 from __future__ import annotations
@@ -23,7 +30,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from tmig.access.permissions import ADMIN_ROLES, Permissions, Rule, decide
+from tmig.access.permissions import ADMIN_ROLES, PUBLISH_ROLES, Permissions, Rule, decide
 from tmig.planner.identity import Identity
 from tmig_service.datasources import (
     DATASOURCE_CAPABILITIES,
@@ -35,6 +42,8 @@ from tmig_service.datasources import (
 from tmig_service.site import SiteStore
 
 UPLOAD_LIMIT = 2 * 1024 * 1024 * 1024
+ACTIONS = ("rename", "move", "owner", "permissions", "delete")
+"""資料源的管理動作（探索的清單與資料源頁的動作選單；與報表的相同）。"""
 
 
 class DatasourcePatch(BaseModel):
@@ -108,6 +117,76 @@ def datasource_router(
         for project in reversed(current.ancestors(project_id)):
             names.append(project.name)
         return " / ".join(names) or project_id
+
+    # ------------------------------------------------------------ 管理：誰能做什麼
+
+    def is_admin(user: Identity) -> bool:
+        return (user.site_role or "") in ADMIN_ROLES
+
+    def owns(user: Identity, record: DatasourceRecord) -> bool:
+        return record.owner.casefold() == user.username.casefold()
+
+    def leader(user: Identity, project_id: str) -> bool:
+        """Project（或上層）的擁有者與 Project Leader，而且站台角色能發布（與管理 Project 的條件相同）。"""
+        current = permissions()
+        if current is None:
+            return False
+        publisher = user.site_role is None or user.site_role in PUBLISH_ROLES
+        return publisher and current.leads(user, project_id)
+
+    def manages(user: Identity, record: DatasourceRecord) -> bool:
+        """改名與換擁有者：站台管理員、資料源的擁有者、所在 Project 的負責人（Tableau 的「Manage Content
+        Ownership」；改名文件沒有寫明，推定相同）。"""
+        return is_admin(user) or owns(user, record) or leader(user, record.project)
+
+    def can_move(
+        user: Identity,
+        record: DatasourceRecord,
+        project_id: str,
+        publishable: Callable[[str], bool] | None = None,
+    ) -> bool:
+        """移到另一個 Project（Tableau 的 Permissions「Move content」）：站台管理員都可以；資料源的擁有者要能
+        發布到目的地（資料源沒有 Move 這個能力）；Project 的負責人只能在自己負責的 Project 之間移動。"""
+        if is_admin(user):
+            return True
+        allowed = publishable(project_id) if publishable else can_publish(user, project_id)[0]
+        if not allowed:
+            return False
+        return owns(user, record) or (leader(user, record.project) and leader(user, project_id))
+
+    def locked(project_id: str) -> bool:
+        """Project（或會套用到巢狀 Project 的上層）鎖定權限。"""
+        current = permissions()
+        if current is None:
+            return False
+        for depth, project in enumerate(current.ancestors(project_id)):
+            if project.content_permissions == "LockedToProject" or (
+                depth == 0 and project.content_permissions == "LockedToProjectWithoutNested"
+            ):
+                return True
+        return False
+
+    def can_rule(user: Identity, record: DatasourceRecord) -> bool:
+        """設定權限：站台管理員、擁有者、Project 的負責人與有「設定權限」的人；Project 鎖定權限時擁有者不能
+        改自己內容的權限（Tableau），只剩 Project 的負責人與站台管理員。"""
+        if not may(permissions(), user, record, "ChangePermissions"):
+            return False
+        return not locked(record.project) or is_admin(user) or leader(user, record.project)
+
+    def actions(user: Identity, record: DatasourceRecord, movable: bool) -> dict[str, bool]:
+        """登入者對一個資料源能做的管理動作（movable：有可以移去的 Project）。"""
+        return {
+            "rename": manages(user, record),
+            "move": movable,
+            "owner": manages(user, record),
+            "permissions": can_rule(user, record),
+            "delete": may(permissions(), user, record, "Delete"),
+        }
+
+    def check_name(record: DatasourceRecord, project: str, name: str) -> None:
+        clash = store.find_named(project, name)
+        if clash is not None and clash.id != record.id:
+            raise HTTPException(409, f"Project 中已經有名為「{name}」的資料源")
 
     def record_json(record: DatasourceRecord, user: Identity | None) -> dict[str, Any]:
         current = permissions()
@@ -239,35 +318,149 @@ def datasource_router(
             site.record(owner, "datasource.publish", record.id, {"version": record.latest.version})
         return record_json(record, user)
 
+    @router.get("/api/manage/datasources")
+    def manage_all(request: Request) -> dict[str, dict[str, bool]]:
+        """探索的清單（Tableau 內容清單每一列的動作選單與多選的「動作」）：登入者對每一個看得到的資料源能做的
+        管理動作，只列至少能做一件的；做這些事要用的清單在開啟動作時由 ``GET /api/datasources/{id}/manage``
+        取得。沒有站台資料的伺服器不管理（回應是空的）。"""
+        user = user_of(request)
+        current = permissions()
+        if user is None or current is None or site is None or not site.exists():
+            return {}
+        projects = [p.id for p in current.projects]
+        cache: dict[str, bool] = {}
+
+        def publishable(project_id: str) -> bool:
+            """能不能發布到這個 Project（同一次請求只算一次）。"""
+            if project_id not in cache:
+                cache[project_id] = can_publish(user, project_id)[0]
+            return cache[project_id]
+
+        result: dict[str, dict[str, bool]] = {}
+        for record in store.records():
+            if not may(current, user, record, "Read"):
+                continue
+            movable = any(
+                can_move(user, record, p, publishable) for p in projects if p != record.project
+            )
+            can = actions(user, record, movable)
+            if any(can.values()):
+                result[record.id] = can
+        return result
+
+    @router.get("/api/datasources/{datasource_id}/manage")
+    def manage_one(datasource_id: str, request: Request) -> dict[str, Any]:
+        """資料源的動作選單（探索的清單與資料源頁的「…」）：登入者對這個資料源能做的事，以及做這些事要用的
+        清單（可以移去的 Project、可以當擁有者的使用者、權限的對象）。什麼都不能做的人只拿到全部是 False
+        的 can。"""
+        user = user_of(request)
+        record = find(datasource_id, user)
+        can = dict.fromkeys(ACTIONS, False)
+        current = permissions()
+        if user is None or current is None or site is None or not site.exists():
+            return {"can": can}
+        targets = [
+            p for p in current.projects if p.id != record.project and can_move(user, record, p.id)
+        ]
+        can = actions(user, record, bool(targets))
+        if not any(can.values()):
+            return {"can": can}
+        data = site.data()
+        result: dict[str, Any] = {
+            "can": can,
+            "id": record.id,
+            "name": record.name,
+            "project": record.project,
+            "project_path": project_path(record.project),
+            "owner": record.owner,
+            "locked": locked(record.project),
+        }
+        if can["move"]:
+            result["projects"] = sorted(
+                ({"id": p.id, "path": project_path(p.id)} for p in targets),
+                key=lambda p: p["path"],
+            )
+        if can["owner"]:
+            # 可以當擁有者的使用者：站台角色能發布的（只給名稱，不給 email）
+            result["owners"] = [
+                {"name": u.name, "domain": u.domain, "full_name": u.full_name}
+                for u in data.users
+                if (u.site_role or "") in PUBLISH_ROLES
+            ]
+        if can["permissions"]:
+            result["rules"] = [r.model_dump() for r in record.rules]
+            result["users"] = [
+                {"name": u.name, "domain": u.domain, "full_name": u.full_name} for u in data.users
+            ]
+            result["groups"] = [{"name": g.name} for g in data.groups]
+            result["capabilities"] = DATASOURCE_CAPABILITIES
+        return result
+
     @router.patch("/api/datasources/{datasource_id}")
     def update(datasource_id: str, body: DatasourcePatch, request: Request) -> dict[str, Any]:
         user = user_of(request)
         record = find(datasource_id, user)
-        admin = user is not None and (user.site_role or "") in ADMIN_ROLES
-        if (
-            body.name is not None or body.project is not None or body.owner is not None
-        ) and not admin:
-            raise HTTPException(403, "改名、移動與換擁有者只有站台管理員可以做")
+        renaming = body.name is not None and body.name.strip() != record.name
+        giving = body.owner is not None and body.owner.casefold() != record.owner.casefold()
+        moving = body.project is not None and body.project != record.project
+        changing = renaming or giving or moving or body.rules is not None
+        if user is None:
+            # 沒有權限檔、不登入的伺服器：只有權限規則可以改（與先前相同）
+            if renaming or giving or moving:
+                raise HTTPException(403, "改名、移動與換擁有者需要登入")
+        else:
+            if (renaming or giving) and not manages(user, record):
+                raise HTTPException(
+                    403, "改名與換擁有者只有資料源的擁有者、Project 的負責人與站台管理員可以做"
+                )
+            if moving and body.project is not None:
+                current = permissions()
+                if current is not None and current.project(body.project) is None:
+                    raise HTTPException(422, "Project 不存在")
+                if not can_move(user, record, body.project):
+                    raise HTTPException(403, "沒有把這個資料源移到這個 Project 的權限")
+            if not changing and not (manages(user, record) or can_rule(user, record)):
+                # 什麼都沒改的請求也會回資料源的資料：只給管得了它的人
+                raise HTTPException(403, "沒有管理這個資料源的權限")
         if body.rules is not None:
             check(record, user, "ChangePermissions")
+            if user is not None and not can_rule(user, record):
+                raise HTTPException(
+                    403,
+                    "這個 Project 鎖定權限：資料源的權限只有 Project 的負責人與站台管理員可以設定",
+                )
         changes: dict[str, Any] = {}
-        if body.name is not None:
+        if renaming and body.name is not None:
             changes["name"] = body.name.strip()
-        if body.project is not None:
-            current = permissions()
-            if current is not None and current.project(body.project) is None:
-                raise HTTPException(422, "Project 不存在")
+        if moving:
             changes["project"] = body.project
-        if body.owner is not None:
-            if site is not None and site.exists() and site.data().user(body.owner) is None:
-                raise HTTPException(422, f"擁有者「{body.owner}」不是站台的使用者")
-            changes["owner"] = body.owner
+        if renaming or moving:
+            check_name(
+                record, changes.get("project", record.project), changes.get("name", record.name)
+            )
+        if giving and body.owner is not None:
+            if site is not None and site.exists():
+                found = site.data().user(body.owner)
+                if found is None:
+                    raise HTTPException(422, f"擁有者「{body.owner}」不是站台的使用者")
+                if (found.site_role or "") not in PUBLISH_ROLES:
+                    # Tableau：資料源只能交給管理員、Creator 與 Explorer (can publish)
+                    raise HTTPException(
+                        422,
+                        "資料源的擁有者要能發布（站台角色是 Explorer (can publish)、Creator 或管理員）："
+                        f"{found.name} 是 {found.site_role}",
+                    )
+                changes["owner"] = found.name
+            else:
+                changes["owner"] = body.owner
         if body.rules is not None:
             for rule in body.rules:
                 unknown = [c for c in rule.capabilities if c not in DATASOURCE_CAPABILITIES]
                 if unknown:
                     raise HTTPException(422, f"資料源沒有「{'、'.join(unknown)}」這個能力")
             changes["rules"] = body.rules
+        if not changes:
+            return record_json(record, user)
         updated = store.update(datasource_id, changes)
         if site is not None and site.exists() and user is not None:
             site.record(
@@ -301,4 +494,4 @@ def datasource_router(
     return router
 
 
-__all__ = ["datasource_router", "may"]
+__all__ = ["ACTIONS", "datasource_router", "may"]

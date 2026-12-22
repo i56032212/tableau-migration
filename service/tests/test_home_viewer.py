@@ -156,7 +156,7 @@ def test_home_explore_and_report_page(tmp_path: Path) -> None:
             ["Finance Monthly", "Monthly Profit", "Monthly Profit", "Monthly Profit"]
         )
         search.fill("沒有這個")
-        expect(page.locator(".search-summary")).to_contain_text("找不到符合的報表或檢視")
+        expect(page.locator(".search-summary")).to_contain_text("找不到符合的報表、檢視或資料源")
         page.get_by_role("button", name="清除搜尋").click()
         page.wait_for_url(f"{url}/explore?project=sales")
         expect(search).to_have_value("")

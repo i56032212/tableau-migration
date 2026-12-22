@@ -488,21 +488,24 @@ Tableau 10 起，篩選可以「套用到所有使用相關資料源的工作表
 Tableau 下線後，Published Data Source 也發布到新平台（有報表庫時；`service/src/tmig_service/datasources.py`、
 `datasource_api.py`）：
 
-- 發布：探索清單上面「新增」選單的「發布資料源…」或「資料源」頁面（`/datasources`，探索的內容類型選
-  「所有資料源」）上傳 .tdsx（或 .tds），要 Project 的發布權限；同一個網址名稱
+- 發布：探索清單上面「新增」選單的「發布資料源…」上傳 .tdsx（或 .tds），要 Project 的發布權限；同一個網址名稱
   （.tds 的 repository-location，或檔名）再發布為新的版本（要那個資料源的「覆蓋」）。每一版都保留，可以下載
 - 報表連到這個資料源（`Datasource.published` 的網址名稱相同、萃取取自 .tdsx）時，查詢服務改用伺服器上的萃取：
   萃取更新一次，每份用到它的報表都看到新的資料；報表自己另外萃取的不改
 - 權限與 Tableau 相同：檢視、連線、下載、覆蓋、刪除、設定權限（範本：檢視、探索、發布、管理）；看用到它的報表要
   「連線」的權限；擁有者、Project Leader 與站台管理員不受規則限制；第一次發布時 All Users 可以檢視與連線
-- 資料源頁面列出看得到的資料源：連線、萃取最後更新的時間、用到它的報表、欄位（要「連線」）與每一版；每一列名稱
-  後面的「…」選單有下載、刪除…（有對應的能力時），站台管理員還有「重新命名／移動／擁有者…」與「權限…」
+- 清單與管理（2026-12-22 併進探索，之前是另一頁 `/datasources`、只有站台管理員能改名、移動、換擁有者與設權限）：
+  看得到的資料源列在探索——內容類型的「所有資料源」（`/explore?type=datasources`，多「連線」與「萃取更新」兩欄）、
+  所在 Project 的頁面（與報表、Project 同一張清單）與搜尋結果；點名稱到資料源頁（`/datasources/<資料源>`：用到它的
+  報表、欄位——要「連線」——與每一版）。擁有者、所在 Project 的負責人與站台管理員用每一列的「…」、勾選之後的
+  「動作」與資料源頁標題旁邊的「…」改名、移動、設權限、換擁有者與刪除（見「檢視者的工具」的「內容的管理」）；
+  之前的 `/datasources` 會換到探索的「所有資料源」
 - 萃取更新：排程管理的「新增萃取更新」可以選資料源，更新伺服器上的那一份（一次）；匯入的 Tableau 工作中對象是
   Published Data Source 的也一樣。更新成功後用到它的報表的資料警示跟著檢查
 - 桌面版發布（與 Tableau Desktop 的「發布資料源」相同）：報表中的一個資料源存成資料源套件（.tmigds：資料源的定義、
   計算欄位用到的參數與萃取，不含任何帳號密碼）上傳。新的資料源由伺服器配給網址名稱（取名稱中的英數字，沒有時用
   資料源的 id，不與現有的重複）；同一個 Project 中已經有同名的資料源時先確認要不要覆蓋；已經連到伺服器上的資料源時
-  預設覆蓋它（新的版本）。也可以在資料源頁面上傳 .tmigds
+  預設覆蓋它（新的版本）。也可以在探索的「發布資料源…」上傳 .tmigds
 
 ## 萃取層
 
@@ -1510,7 +1513,7 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
 - **載入中**：查詢還沒回來時工作表的標題是工作表的名稱（自訂標題要代入查詢結果，先不顯示），不顯示內部的代號；
   沒有資料的工作表（例如篩選動作的目標還沒有選取）是空白的，不畫座標軸
 - **外框**（2026-12-21；`web/src/Shell.tsx`；版面照 Tableau Server，見「已知限制與待驗證」的「首頁、探索與報表頁」）：
-  伺服器上的首頁、探索、報表頁、我的訂閱、資料源與站台管理都在同一個外框裡——左邊淺灰的導覽列（首頁、探索；站台
+  伺服器上的首頁、探索、報表頁、資料源頁、我的訂閱與站台管理都在同一個外框裡——左邊淺灰的導覽列（首頁、探索；站台
   管理員在分隔線下面有管理的區域），可以收合成只剩圖示；上方是搜尋框與登入的人，名字前面的圓形標記是選單：
   「我的訂閱」（有排程功能時）與「桌面版的登入…」。檢視器（開著一個 view）與編輯器不在外框裡；桌面版的起始頁是
   原本的版面
@@ -1521,41 +1524,49 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
   的檢視清單每一列前面也有；首頁列出，按卡片右邊的星號移除
 - **探索**（Tableau Server 的 Explore；`/explore`、`GET /api/workbooks`、`GET /api/home/projects`；`web/src/Site.tsx`）：
   瀏覽看得到的內容。
-  - 內容類型（標題旁邊的下拉，後面是數量；`/explore?type=projects|workbooks|views`）：最上層的 Project（有 Project 時
-    的預設）、所有報表、所有檢視（dashboard、Story、沒有隱藏的工作表，後面是它的報表）、所有資料源（到「資料源」頁面）
+  - 內容類型（標題旁邊的下拉，後面是數量；`/explore?type=projects|workbooks|views|datasources`）：最上層的 Project
+    （有 Project 時的預設）、所有報表、所有檢視（dashboard、Story、沒有隱藏的工作表，後面是它的報表）、所有資料源
+    （伺服器上的 Published Data Source，登入之後才有；多「連線」與「萃取更新」兩欄，名稱連到資料源頁）
   - 依 Project 瀏覽：點 Project 進到它的頁面（`/explore?project=<代號>`，可以存成書籤；之前的 `/?project=` 會換過來）——
     上面是導覽路徑（探索 / Sales / 華北，每層可點），清單先列下一層的 Project（附報表數，含下層），再列直接放在裡面的
-    報表；報表那一列的 Project 也是連結；Project 的頁面標題下面是擁有者。只列有你看得到的報表的 Project 與它的
-    上層，空的 Project 不列（站台管理員看得到每一個 Project，才能管理空的）。Project 與
+    報表，然後是裡面的資料源；報表那一列的 Project 也是連結；Project 的頁面標題下面是擁有者。只列有你看得到的報表
+    或資料源的 Project 與它的上層，空的 Project 不列（站台管理員看得到每一個 Project，才能管理空的）。Project 與
     擁有者取自 Tableau Server 匯出的權限檔（fixtures 裡的報表）與報表庫（發布的報表：報表庫記的 Project 與擁有者，
     一開始是發布的人，之後可以移動與換擁有者），兩者都沒有的伺服器不顯示
-  - 清單的欄位：名稱（前面是類型的圖示）、類型、內容（Project 的報表數、報表的檢視數）、Project、擁有者、修改時間、
-    檢視次數；整欄都沒有值的不列
+  - 清單的欄位：名稱（前面是類型的圖示）、類型、內容（Project 的報表數、報表的檢視數、資料源是用到它的報表數）、
+    Project、擁有者、修改時間（資料源是最新一版發布的時間）、檢視次數；整欄都沒有值的不列
   - 排序：「排序依據」選名稱（預設）、擁有者、最近修改、檢視次數，選擇記在瀏覽器裡；也可以點欄名，再點一次反過來。
     修改時間是這一版發布的時間（fixtures 裡的報表是報表定義檔的時間）；檢視次數是使用紀錄裡最近 90 天開啟的次數
     （每十分鐘重算，其間開啟的即時加上），沒有使用紀錄時不顯示
   - 搜尋（上方的搜尋框）：在探索頁邊打邊找（網址帶 `?q=`），其他頁面按 Enter 到探索頁；找全部的報表（名稱、擁有者、
-    Project）與檢視（名稱），不限目前的 Project
+    Project）、資料源（名稱、擁有者）與檢視（名稱），不限目前的 Project
 - **報表頁**（Tableau Server 的 workbook 頁；`/w/<報表>/views`、`GET /api/workbooks/{wb}/summary`）：探索的報表名稱與
   檢視器工具列的報表名稱都連到這裡。上面是導覽路徑（探索 / Project 各層 / 報表名稱，每層可點）、名稱、我的最愛的
   星號（有報表庫時）與「…」選單（見下面「內容的管理」）、擁有者、修改時間、檢視次數、版本與發布的人；下面是分頁
   （後面是數量）——「檢視」（你看得到的
   dashboard、Story、沒有隱藏的工作表：名稱、類型、順序）、「資料源」（有檢視報表定義的權限時）、「萃取更新」（能排的人
   才有）。`/w/<報表>` 仍然直接開啟第一個 dashboard
+- **資料源頁**（Tableau Server 的 data source 頁；2026-12-22；`/datasources/<資料源>`、`GET /api/datasources/{id}`；
+  `web/src/DatasourcePage.tsx`）：探索清單裡資料源的名稱連到這裡。上面是導覽路徑（探索 / Project 各層 / 名稱）、
+  名稱與「…」選單（見下面「內容的管理」）、擁有者、連線的種類、萃取最後更新的時間、版本與發布的人；下面是分頁
+  （後面是數量）——「用到的報表」（Tableau 的 Connected Workbooks；只列你看得到的報表）、「欄位」（名稱、角色、
+  型別、公式；要「連線」的權限）、「版本」（每一版與下載）。沒有 Tableau 那一頁的連線設定與萃取更新的分頁
 - **內容的管理**（Tableau Server 內容清單的動作選單；2026-12-21 併進探索，之前報表在報表頁的一排按鈕、Project 在
   站台管理的「內容與權限」；`web/src/ContentManage.tsx`、`GET /api/manage/reports`、`GET /api/reports/{報表}/manage`，
-  Project 是 `GET /api/manage/projects`、`GET /api/projects/{Project}/manage`）：
-  與 Tableau Server 相同，在探索的清單、Project 的頁面與報表頁上管理內容。能做什麼由伺服器決定；什麼都不能做的人
+  Project 是 `GET /api/manage/projects`、`GET /api/projects/{Project}/manage`，資料源是
+  `GET /api/manage/datasources`、`GET /api/datasources/{資料源}/manage`）：
+  與 Tableau Server 相同，在探索的清單、Project 的頁面、報表頁與資料源頁上管理內容。能做什麼由伺服器決定；什麼都不能做的人
   看不到這些選單與勾選的欄。版面取自說明文件的畫面（來源與不同的地方見「已知限制與待驗證」的「內容的管理」）。
   - 「…」選單：清單每一列名稱後面一欄，Project 的頁面與報表頁是標題旁邊。報表（發布到報表庫的）是下載、版本紀錄…
     （能覆蓋的人；每一版、下載、回復與比較），分隔線下面是重新命名…、移動…、權限…、變更擁有者…，再一條分隔線
     下面是刪除…；Project 是重新命名…、移動…（換上層或移到最上層，連同裡面的報表與下層的 Project）、權限…、
-    變更擁有者…、刪除…。只列出登入的人能做的
+    變更擁有者…、刪除…；資料源是下載（有「下載」的能力時）、重新命名…、移動…、權限…、變更擁有者…、刪除…。
+    只列出登入的人能做的
   - 勾選與「動作」：清單上有能管理的項目時最前面多一欄勾選（不能管理的那幾列是空的）；工具列有「全選」，選取之後
     才出現「清除全部」、「已選取 N 個項目」與「動作」選單——移動…、權限…、變更擁有者…、刪除…（沒有重新命名；
-    權限一次只能設定一個項目）。Project 與報表可以一起選；選取的項目中有登入的人不能做的，那個動作不能選。一次
-    處理多個時逐一送出，其中一個失敗就停下來並說明是哪一個（前面幾個已經改了）；移動的對話框只列出選取的每一份
-    報表都能移去的 Project；刪除時先刪報表、再由下層往上刪 Project
+    權限一次只能設定一個項目）。Project、報表與資料源可以一起選；選取的項目中有登入的人不能做的，那個動作不能選。
+    一次處理多個時逐一送出，其中一個失敗就停下來並說明是哪一個（前面幾個已經改了）；移動的對話框只列出選取的每一個
+    項目都能移去的 Project；刪除時先刪報表與資料源、再由下層往上刪 Project
   - 「新增」（清單上面）：Project…（在 Project 的頁面上是新增到那個 Project 底下：站台管理員與那個 Project 的
     負責人；最上層的只有站台管理員）與發布資料源…（能發布到某個 Project 的人）
   - Project（2026-12-22 開放給負責人）：站台管理員都可以管理。**Project 的負責人**——這個 Project 或任何一層上層的
@@ -1566,6 +1577,18 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
     要有能發布的站台角色（對話框只列出這些人；站台管理員指定時也一樣）。負責人在探索看得到自己負責的 Project，
     裡面沒有報表也看得到。上層的 Project 鎖定權限並套用到巢狀的 Project 時，巢狀 Project 的權限對話框只說明要到
     哪一個 Project 設定（伺服器也不接受）。依 Tableau 的文件做，沒寫明的是推定的，見「已知限制與待驗證」
+  - 資料源（2026-12-22 開放給擁有者與 Project 的負責人；`service/src/tmig_service/datasource_api.py`）：
+    - 改名、變更擁有者：站台管理員、資料源的擁有者、所在 Project 的負責人（擁有者或 Project Leader，站台角色要能
+      發布）。新的擁有者要有能發布的站台角色（Explorer (can publish)、Creator 或管理員；對話框只列出這些人，
+      站台管理員指定時也一樣）
+    - 移動：站台管理員都可以；擁有者要能發布到目的地的 Project（資料源沒有 Move 這個能力）；Project 的負責人
+      （不是擁有者時）只能移到自己負責的另一個 Project。同一個 Project 裡不能有同名的資料源
+    - 權限：有「設定權限」能力的人（擁有者與 Project 的負責人都有）；Project 鎖定權限時擁有者不能改自己內容的
+      權限，只剩 Project 的負責人與站台管理員
+    - 刪除：有「刪除」能力的人；資料源與每一版移到報表庫的垃圾桶，用到它的報表改用報表裡的資料
+    - 站台管理：還擁有資料源的使用者、裡面還有資料源的 Project 不能刪除；刪除使用者或群組、群組改名時資料源的
+      權限規則跟著整理
+    依 Tableau 的文件做，沒寫明的是推定的，見「已知限制與待驗證」的「資料源的管理」
   - Tableau 匯入、還沒發布到這裡的 workbook（站台管理員才看得到）：列在它的 Project 的頁面上，名稱後面標「還沒
     發布」，不能開啟與勾選，「…」只有「權限…」（workbook 與各 view 的權限先設好）。直接放在伺服器上（fixtures）的
     報表，「權限…」設的是同一個 Project 裡同名的 Tableau workbook
@@ -1581,7 +1604,7 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
     資料源的萃取更新仍然只有站台管理員能設定
   - 伺服器拒絕時（例如同一個 Project 裡已經有同名的報表），原因顯示在對話框上面，對話框不關
 - **瀏覽器分頁的標題**：檢視是「view 的名稱 - 報表的名稱」，報表頁是報表的名稱，探索是「探索」或 Project 的名稱，
-  站台管理、我的訂閱、資料源是頁面的名稱；桌面版的視窗標題不跟著變
+  資料源頁是資料源的名稱，站台管理、我的訂閱是頁面的名稱；桌面版的視窗標題不跟著變
 - **檢視者改篩選與排序**（`tmig.planner.state`、`tmig.planner.viewsort`、`web/src/Controls.tsx`、
   `web/src/sortButtons.ts`）：改的都記在檢視狀態、不改報表，所以可以復原與還原，也跟著分享連結與自訂檢視走。狀態
   只帶結構化的值（比對方式與文字、期間與 N、欄位鍵與方向），不帶公式與 SQL：萬用字元比對的條件由伺服器依欄位組出來，
@@ -2755,9 +2778,8 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
     是灰的，這裡一列的「…」只列出能做的（沒有就不顯示），「動作」選單才是灰的；刪除 Project 要先清空（Tableau 是
     連同裡面的內容一起刪）；「動作」的權限一次只能設定一個項目；選單沒有「編輯活頁簿」「標籤」「顯示分頁」
     「重新整理萃取」（萃取更新在報表頁的分頁）；「新增」只有 Project 與發布資料源，沒有上傳活頁簿（報表從桌面版
-    發布）、活頁簿、流程與集合；清單沒有格狀的檢視；資料源在另一頁（`/datasources`），只有每一列的「…」、沒有
-    勾選，改名、移動、換擁有者與設權限只有站台管理員（合在一個對話框），資料源的擁有者不能自己管理；還沒發布的
-    Tableau workbook 列在 Project 的頁面上是這裡移轉期間才有的
+    發布）、活頁簿、流程與集合；清單沒有格狀的檢視；還沒發布的 Tableau workbook 列在 Project 的頁面上是這裡
+    移轉期間才有的（資料源 2026-12-22 併進這張清單，見下面「資料源的管理」）
   - 驗證到：API 的測試（`test_site_admin.py`、`test_home.py`）、Chromium 的端到端測試（`test_home_viewer.py`、
     `test_admin_viewer.py`、`test_published_datasources_viewer.py`）、在本機的示範站台上實際操作（新增與刪除 Project、
     開啟權限與移動的對話框、報表頁的選單與版本紀錄）；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
@@ -2778,19 +2800,47 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
     不是最上層）。(4) 負責人新增的 Project 由他自己擁有，新增時不能指定別人
   - 與 Tableau 不同的：負責人的判斷看的是 Project 自己存的規則——Tableau 在鎖定的階層裡只認最上層設的 Project
     Leader，移動 Project 時也會調整負責人，這裡都沒有；「預設」Project 可以改名、移動、刪除（Tableau 不行）；
-    還沒發布的 Tableau workbook 的權限仍然只有站台管理員能設；資料源的擁有者與負責人還不能自己管理資料源
+    還沒發布的 Tableau workbook 的權限仍然只有站台管理員能設
   - 驗證到：API 的測試（`test_site_admin.py::test_project_owner_and_leader_manage_their_projects`）、Chromium 的
     端到端測試（`test_home_viewer.py::test_project_owner_manages_projects_on_explore`）、在本機的示範站台上以
     Project 擁有者的身分開啟選單與權限對話框；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
+- **資料源的管理**（2026-12-22，資料源併進探索的清單、擁有者與 Project 的負責人自己管理）：依說明文件「Manage
+  Content Ownership」、Permissions 的「Move content」與「Permission Capabilities and Templates」的 Data Sources（
+  https://help.tableau.com/current/server/en-us/owner.htm 、
+  https://help.tableau.com/current/server/en-us/permissions.htm 、
+  https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；清單的版面是「Manage Web Content」
+  https://help.tableau.com/current/pro/desktop/en-us/qs_content_page.htm ；2026-12-22 讀的，**是目前版本的文件，
+  不是 2021.2**；**沒有與 Tableau Server 並排比對**）。
+  - 文件寫明、照做的：資料源的擁有者可以換的人是管理員、資料源的擁有者、所在 Project 的擁有者與 Project Leader；
+    可以被指定為擁有者的是管理員、Creator 與 Explorer (can publish)；移動——管理員都可以，Project 的負責人在自己
+    負責的 Project 之間移動，其他人要有能發布的站台角色、目的地 Project 的發布權限，而且是內容的擁有者（Move 的
+    能力只有報表與流程有，資料源沒有）；資料源的能力是檢視、連線、下載、覆蓋、刪除、設定權限；在探索的內容類型
+    選「所有資料源」列出資料源、點名稱到資料源頁；鎖定權限的 Project 裡擁有者不能改自己內容的權限
+  - **推定的**：(1) **改名誰能做**——文件沒有寫明，這裡與換擁有者相同（擁有者、Project 的負責人、站台管理員）。
+    (2) **站台角色不能發布的 Project Leader**（Viewer、Explorer）不能改名、移動與換擁有者（與管理 Project 的推定
+    相同）；設權限與刪除仍照原本的規則（Project Leader 視為有全部的能力，沒有套用站台角色的上限）。(3) 「所有
+    資料源」清單的欄位——文件的畫面沒有這張清單，欄位（連線、萃取更新、用於幾份報表）依對 Tableau 的了解排的。
+    (4) 介面文字的中文（「用到的報表」等）沒有對過 Tableau 的繁體中文介面
+  - 與 Tableau 不同的：**鎖定權限的 Project** 在 Tableau 是在 Project 的權限對話框的 Data Sources 分頁設範本、
+    套用到裡面每一個資料源，這裡 Project 沒有資料源的範本——鎖定時各資料源的權限仍然各自設定，只是限 Project 的
+    負責人與站台管理員；移進鎖定的 Project 時資料源原本的規則不會被換掉；資料源頁沒有 Tableau 的連線設定
+    （Connections）、萃取更新（Extract Refreshes）與 Lineage 的分頁，萃取更新仍然只有站台管理員在排程管理設定；
+    資料源沒有我的最愛、標籤、說明文字與有效權限的檢查；換擁有者時 Tableau 會清掉內嵌的認證，這裡的資料源套件
+    本來就不含帳號密碼；報表這邊的規則還是比較寬（新的擁有者不檢查站台角色、Project 的負責人只要能發布到目的地
+    就能移動，見下一項）
+  - 驗證到：API 的測試（`test_published_datasources.py::test_owner_and_project_leaders_manage_datasources`）、
+    Chromium 的端到端測試（`test_published_datasources_viewer.py` 的兩項）、在本機的示範站台上以資料源擁有者的
+    身分實際開啟清單、選單、換擁有者的對話框與資料源頁；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
 - **報表的管理（誰能做什麼）**（2026-12-19）：依 Tableau 目前版本的文件（Permissions、Permission Capabilities，
   https://help.tableau.com/current/server/en-us/permissions.htm 、
   https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；2026-12-19 讀的是轉址後的目前版本，
   **不是 2021.2 專屬的文件**）：移動要「擁有者或 Move 能力」加上目的地 Project 的發布權限，刪除與設定權限是能力。
-  **推定的**：改名與變更擁有者誰能做（文件沒有寫明；Manage Content Ownership 那一頁 2026-12-19 開不到）——這裡是
-  擁有者、Project 的負責人與站台管理員；擁有者與 Project 的負責人視為有全部的能力。與 Tableau 不同的：Tableau
+  變更擁有者誰能做 2026-12-22 讀到了（Manage Content Ownership，https://help.tableau.com/current/server/en-us/owner.htm ：
+  管理員、報表的擁有者、所在 Project 的擁有者與 Project Leader，與這裡相同）。**推定的**：改名誰能做（文件沒有寫明）
+  ——這裡與變更擁有者相同；擁有者與 Project 的負責人視為有全部的能力。與 Tableau 不同的：Tableau
   文件寫移動還要 Creator 或 Explorer（可發布）的站台角色（這裡由發布權限的檢查涵蓋）；新的擁有者只檢查是站台的
   使用者，沒有檢查站台角色能不能擁有內容；Project 的負責人只要能發布到目的地就能移動（Tableau 寫的是在「他們的
-  Project 之間」移動）；資料源與 Project 的擁有者不能自己管理。驗證到：
+  Project 之間」移動；資料源已經照文件做，見上一項）。驗證到：
   API 的測試（`test_site_admin.py`、`test_schedule_admin.py`）、Chromium 的端到端測試（`test_home_viewer.py`）、
   在本機的檢視器上實際開啟對話框；**沒有與 Tableau Server 並排比對**
 - **有效權限與使用統計**（2026-12-19）：有效權限的判斷與實際檢查用的是同一套規則（使用者本人的規則優先，其次任一

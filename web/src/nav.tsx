@@ -33,6 +33,14 @@ export function explorePath(project?: string | null): string {
   return project ? `/explore?project=${encodeURIComponent(project)}` : "/explore";
 }
 
+/** 探索裡資料源的清單（「所有資料源」）。 */
+export const ALL_DATASOURCES = "/explore?type=datasources";
+
+/** 資料源頁（Tableau Server 的 data source 頁）：用到它的報表、欄位與版本。 */
+export function datasourcePath(id: string): string {
+  return `/datasources/${encodeURIComponent(id)}`;
+}
+
 /** Project 與它的上層（由上而下）。 */
 export function projectTrail(projects: ProjectInfo[], id: string | null | undefined): ProjectInfo[] {
   const trail: ProjectInfo[] = [];

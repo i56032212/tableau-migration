@@ -738,14 +738,6 @@ const DATASOURCE_TEMPLATES: [string, string[]][] = [
   ["發布", ["Read", "Connect", "ExportXml", "Write"]],
   ["管理", ["Read", "Connect", "ExportXml", "Write", "Delete", "ChangePermissions"]],
 ];
-export const DATASOURCE_CAPABILITIES: Record<string, string> = {
-  Read: "檢視",
-  Connect: "連線",
-  ExportXml: "下載",
-  Write: "覆蓋",
-  Delete: "刪除",
-  ChangePermissions: "設定權限",
-};
 
 /** 範本控制的能力：報表為全部；Project 為檢視與發布（Project Leader 另外設定）。 */
 function templatesFor(

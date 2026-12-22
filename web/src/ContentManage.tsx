@@ -11,7 +11,7 @@ import {
 } from "./Admin";
 import { forEach, type MenuItem } from "./adminList";
 import { api, packageUrl, request } from "./api";
-import { PublishDatasourceDialog } from "./Datasources";
+import { datasourceApi, PublishDatasourceDialog } from "./Datasources";
 import { ChoiceDialog, ConfirmDialog, PromptDialog } from "./dialogs";
 import { download } from "./nav";
 import { Modal, VersionsDialog } from "./Server";
@@ -25,6 +25,8 @@ import type { Me, ReportDetail } from "./types";
  *   （可以移去的 Project、站台的使用者與群組、權限規則）在開啟動作時才讀（GET /api/reports/<報表>/manage）
  * - Project：站台管理員，以及 Project 的負責人（擁有者與 Project Leader）對自己負責的（GET /api/manage/projects、
  *   GET /api/projects/<Project>/manage）；最上層的 Project 只有站台管理員能新增與刪除
+ * - 資料源（伺服器上的 Published Data Source）：擁有者、Project 的負責人、有對應能力的人與站台管理員
+ *   （GET /api/manage/datasources、GET /api/datasources/<資料源>/manage）
  * - 還沒發布的 Tableau workbook：站台管理員（GET /api/admin/site）
  *
  * 什麼都不能做的人看不到這些選單。
@@ -33,14 +35,23 @@ import type { Me, ReportDetail } from "./types";
 export type Action = "rename" | "move" | "permissions" | "owner" | "delete";
 export type Can = Record<Action, boolean>;
 
-/** 可以管理的內容：Project、報表庫的報表、Tableau 匯入但還沒發布的 workbook（只有權限）。 */
+/** 可以管理的內容：Project、報表庫的報表、資料源、Tableau 匯入但還沒發布的 workbook（只有權限）。 */
 export interface Target {
-  kind: "project" | "report" | "tableau";
+  kind: "project" | "report" | "datasource" | "tableau";
   id: string;
   name: string;
   /** 報表庫的報表：最新的版本，與登入者能不能下載、覆蓋（選單的「下載」「版本紀錄…」） */
   published?: { version: number; can_download: boolean; can_overwrite: boolean };
+  /** 資料源：最新的版本，與登入者能不能下載（選單的「下載」） */
+  source?: { version: number; can_download: boolean };
 }
+
+const KIND_LABELS: Record<Target["kind"], string> = {
+  project: "Project",
+  report: "報表",
+  datasource: "資料源",
+  tableau: "報表",
+};
 
 /** 做完（或做到一半失敗）的一個修改：清單與頁面據此重新讀取。 */
 export interface Change {
@@ -86,6 +97,8 @@ interface Manage {
   users?: Person[];
   groups?: { name: string }[];
   capabilities?: Record<string, string>;
+  /** 資料源：可以當擁有者的使用者（站台角色能發布） */
+  owners?: Person[];
 }
 
 const body = (value: unknown) => ({ body: JSON.stringify(value) });
@@ -95,6 +108,8 @@ const manageApi = {
   get: (report: string) => request<Manage>(`/api/reports/${path(report)}/manage`),
   projects: () => request<Projects>("/api/manage/projects"),
   project: (project: string) => request<ManageProject>(`/api/projects/${path(project)}/manage`),
+  datasources: () => request<Record<string, Can>>("/api/manage/datasources"),
+  datasource: (id: string) => request<Manage>(`/api/datasources/${path(id)}/manage`),
   update: (report: string, patch: Record<string, unknown>) =>
     request<unknown>(`/api/admin/reports/${path(report)}`, { method: "PATCH", ...body(patch) }),
   remove: (report: string) => request<void>(`/api/admin/reports/${path(report)}`, { method: "DELETE" }),
@@ -157,6 +172,7 @@ export function useContentManage({
   const [site, setSite] = useState<Site | null>(null);
   const [reports, setReports] = useState<Record<string, Can>>({});
   const [projects, setProjects] = useState<Projects>(NO_PROJECTS);
+  const [sources, setSources] = useState<Record<string, Can>>({});
   const [publishable, setPublishable] = useState<{ id: string; path: string }[]>([]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -172,12 +188,17 @@ export function useContentManage({
       .projects()
       .then(setProjects)
       .catch(() => setProjects(NO_PROJECTS));
+    if (datasources)
+      manageApi
+        .datasources()
+        .then(setSources)
+        .catch(() => setSources({}));
     if (admin)
       adminApi
         .site()
         .then(setSite)
         .catch(() => setSite(null));
-  }, [signedIn, admin]);
+  }, [signedIn, admin, datasources]);
   useEffect(reload, [reload]);
   useEffect(() => {
     if (!signedIn || !datasources) return;
@@ -215,6 +236,7 @@ export function useContentManage({
   const can = (target: Target): Can | null => {
     if (target.kind === "report") return reports[target.id] ?? null;
     if (target.kind === "project") return projects.projects[target.id]?.can ?? null;
+    if (target.kind === "datasource") return sources[target.id] ?? null;
     return site?.workbooks.some((w) => w.id === target.id) ? PERMISSIONS_ONLY : null;
   };
   const open = (action: Action, targets: Target[]) => () => {
@@ -228,6 +250,9 @@ export function useContentManage({
       items.push({ label: "下載", onSelect: () => download(packageUrl(target.id, published.version)) });
     if (published?.can_overwrite)
       items.push({ label: "版本紀錄…", onSelect: () => setDialog({ kind: "versions", report: target }) });
+    const source = target.source;
+    if (source?.can_download)
+      items.push({ label: "下載", onSelect: () => download(datasourceApi.downloadUrl(target.id, source.version)) });
     const allowed = can(target);
     const extras = items.length;
     ACTIONS.filter(([action]) => allowed?.[action]).forEach(([action, label], index) =>
@@ -364,7 +389,7 @@ function Versions({ report, onClose, onRestored }: { report: string; onClose: ()
 /** 移到最上層（沒有上層 Project）：下拉選單裡的值不能是空的。 */
 const TOP = "#top";
 
-/** 一個動作的對話框：對一個或多個項目（Project 與報表可以一起選）。 */
+/** 一個動作的對話框：對一個或多個項目（Project、報表與資料源可以一起選）。 */
 function ActionDialog({
   action,
   targets,
@@ -388,30 +413,38 @@ function ActionDialog({
 }) {
   const reports = targets.filter((t) => t.kind === "report");
   const projects = targets.filter((t) => t.kind === "project");
+  const sources = targets.filter((t) => t.kind === "datasource");
+  // 報表與資料源：移動、換擁有者、設權限的規則相同（可以移去的是 Project，動作一樣是改它的 project、owner、rules）
+  const contents = targets.filter((t) => t.kind === "report" || t.kind === "datasource");
   // 移動、換擁有者、設權限要用的資料（可以移去的 Project、可以選的使用者與群組、權限規則）：開啟時才讀
   const needed = action === "move" || action === "owner" || action === "permissions";
   const reportIds = (needed ? reports : []).map((t) => t.id).join("\n");
   const projectIds = (needed ? projects : []).map((t) => t.id).join("\n");
+  const sourceIds = (needed ? sources : []).map((t) => t.id).join("\n");
   const [loaded, setLoaded] = useState<{
     reports: Record<string, Manage>;
     projects: Record<string, ManageProject>;
-  } | null>(reportIds || projectIds ? null : { reports: {}, projects: {} });
+    sources: Record<string, Manage>;
+  } | null>(reportIds || projectIds || sourceIds ? null : { reports: {}, projects: {}, sources: {} });
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
-    if (!reportIds && !projectIds) return;
-    const wanted = { reports: reportIds ? reportIds.split("\n") : [], projects: projectIds ? projectIds.split("\n") : [] };
+    if (!reportIds && !projectIds && !sourceIds) return;
+    const ids = (joined: string) => (joined ? joined.split("\n") : []);
+    const wanted = { reports: ids(reportIds), projects: ids(projectIds), sources: ids(sourceIds) };
     Promise.all([
       Promise.all(wanted.reports.map((id) => manageApi.get(id))),
       Promise.all(wanted.projects.map((id) => manageApi.project(id))),
+      Promise.all(wanted.sources.map((id) => manageApi.datasource(id))),
     ])
-      .then(([foundReports, foundProjects]) =>
+      .then(([foundReports, foundProjects, foundSources]) =>
         setLoaded({
           reports: Object.fromEntries(wanted.reports.map((id, index) => [id, foundReports[index]])),
           projects: Object.fromEntries(wanted.projects.map((id, index) => [id, foundProjects[index]])),
+          sources: Object.fromEntries(wanted.sources.map((id, index) => [id, foundSources[index]])),
         }),
       )
       .catch((e: Error) => setFailure(e.message));
-  }, [reportIds, projectIds]);
+  }, [reportIds, projectIds, sourceIds]);
   const single = targets.length === 1 ? targets[0] : null;
   const count = `選取的 ${targets.length} 個項目`;
   if (!loaded)
@@ -420,10 +453,22 @@ function ActionDialog({
         {failure ? <p className="error">{failure}</p> : <p>載入中…</p>}
       </Modal>
     );
-  const info = loaded.reports;
+  /** 報表或資料源做動作要用的資料 */
+  const info = (target: Target | undefined): Manage | undefined =>
+    target && (target.kind === "datasource" ? loaded.sources[target.id] : loaded.reports[target.id]);
   const project = (id: string): ManageProject | undefined => loaded.projects[id];
   const update = (target: Target, patch: Record<string, unknown>) =>
-    target.kind === "project" ? adminApi.updateProject(target.id, patch) : manageApi.update(target.id, patch);
+    target.kind === "project"
+      ? adminApi.updateProject(target.id, patch)
+      : target.kind === "datasource"
+        ? datasourceApi.update(target.id, patch)
+        : manageApi.update(target.id, patch);
+  const remove = (target: Target) =>
+    target.kind === "project"
+      ? adminApi.deleteProject(target.id)
+      : target.kind === "datasource"
+        ? datasourceApi.remove(target.id)
+        : manageApi.remove(target.id);
   /** 對每一個項目依序做；其中一個失敗就停下來，錯誤訊息帶上是哪一個。 */
   const each =
     (work: (target: Target) => Promise<unknown>, order = targets) =>
@@ -434,7 +479,7 @@ function ActionDialog({
     return (
       <PromptDialog
         title="重新命名"
-        label={single.kind === "project" ? "Project 的名稱" : "報表的名稱"}
+        label={single.kind === "project" ? "Project 的名稱" : `${KIND_LABELS[single.kind]}的名稱`}
         initial={single.name}
         onClose={onClose}
         onSubmit={(name) => run(() => update(single, { name }), "已重新命名")}
@@ -442,10 +487,10 @@ function ActionDialog({
     );
 
   if (action === "move") {
-    // 可以移去的 Project：每一份報表都能移去的（能發布到那裡），而且不在要移動的 Project 裡面
+    // 可以移去的 Project：每一份報表、每一個資料源都能移去的（能發布到那裡），而且不在要移動的 Project 裡面
     let options: { value: string; label: string }[] | null = null;
-    for (const report of reports) {
-      const allowed = info[report.id]?.projects ?? [];
+    for (const content of contents) {
+      const allowed = info(content)?.projects ?? [];
       options =
         options === null
           ? allowed.map((p) => ({ value: p.id, label: p.path }))
@@ -464,15 +509,15 @@ function ActionDialog({
     }
     const moving = single?.kind === "project" ? project(single.id) : undefined;
     const hint =
-      single?.kind === "report"
-        ? `目前在「${info[single.id]?.project_path ?? ""}」。只列出你可以發布的 Project。`
-        : reports.length > 0
-          ? "只列出選取的每一份報表都可以移去的 Project。"
-          : `Project 連同裡面的報表與下層的 Project 一起移動。${admin ? "" : "只列出你負責的 Project。"}`;
+      single && single.kind !== "project"
+        ? `目前在「${info(single)?.project_path ?? ""}」。只列出你可以移去的 Project。`
+        : contents.length > 0
+          ? "只列出選取的每一個項目都可以移去的 Project。"
+          : `Project 連同裡面的內容與下層的 Project 一起移動。${admin ? "" : "只列出你負責的 Project。"}`;
     return (
       <ChoiceDialog
         title={`移動${single ? `「${single.name}」` : count}`}
-        label={reports.length > 0 ? "移到 Project" : "上層 Project"}
+        label={contents.length > 0 ? "移到 Project" : "上層 Project"}
         hint={hint}
         options={options ?? []}
         initial={moving ? (moving.parent ?? TOP) : undefined}
@@ -483,7 +528,7 @@ function ActionDialog({
             each((target) =>
               target.kind === "project"
                 ? adminApi.updateProject(target.id, { parent: value === TOP ? null : value, move: true })
-                : manageApi.update(target.id, { project: value }),
+                : update(target, { project: value }),
             ),
             "已移動",
           )
@@ -493,17 +538,25 @@ function ActionDialog({
   }
 
   if (action === "owner") {
-    // Project 的擁有者要能發布（Tableau：Explorer (can publish)、Creator 或管理員）：選了 Project 時只列這些人
+    // Project 與資料源的擁有者要能發布（Tableau：Explorer (can publish)、Creator 或管理員）：選了它們時只列這些人
     const users =
-      (projects.length > 0 ? project(projects[0].id)?.owners : info[reports[0]?.id ?? ""]?.users) ?? [];
-    const current = single
-      ? ((single.kind === "project" ? project(single.id)?.owner : info[single.id]?.owner) ?? "")
-      : "";
+      (projects.length > 0
+        ? project(projects[0].id)?.owners
+        : sources.length > 0
+          ? info(sources[0])?.owners
+          : info(reports[0])?.users) ?? [];
+    const current = single ? ((single.kind === "project" ? project(single.id)?.owner : info(single)?.owner) ?? "") : "";
     const mine = !!single && current.toLowerCase() === username.toLowerCase();
+    // 中英文之間留空格：「擁有 Project 的」「擁有資料源的」「擁有 Project 與資料源的」
+    const limited =
+      projects.length > 0 ? (sources.length > 0 ? " Project 與資料源" : " Project ") : sources.length > 0 ? "資料源" : "";
     const hints = [
-      projects.length > 0 ? "只列出可以擁有 Project 的使用者（站台角色能發布）。" : "",
+      limited ? `只列出可以擁有${limited}的使用者（站台角色能發布）。` : "",
       mine && single?.kind === "report"
         ? "交給別人之後，你不再是這份報表的擁有者：除非另外有權限，之後就不能在這裡管理它。"
+        : "",
+      mine && single?.kind === "datasource" && !admin
+        ? "交給別人之後，你不再是這個資料源的擁有者：除非另外有權限，之後就不能在這裡管理它。"
         : "",
       mine && single?.kind === "project" && !admin
         ? "交給別人之後，你不再是這個 Project 的擁有者：除非你也是它或上層的負責人，之後就不能在這裡管理它。"
@@ -544,7 +597,7 @@ function ActionDialog({
           run={(work, done) => run(work, done ?? "已更新權限")}
         />
       );
-    const report = info[single.id];
+    const report = info(single);
     if (single.kind === "report" && report?.rules && report.capabilities)
       return (
         <PermissionsDialog
@@ -558,34 +611,46 @@ function ActionDialog({
           effective={(user) => manageApi.effective(single.id, user)}
         />
       );
+    // 資料源：能開這個對話框的人就能改（Project 鎖定權限時只有 Project 的負責人與站台管理員有這個動作）
+    if (single.kind === "datasource" && report?.rules && report.capabilities)
+      return (
+        <PermissionsDialog
+          title={`資料源「${single.name}」的權限`}
+          site={{ users: report.users ?? [], groups: report.groups ?? [] }}
+          capabilities={report.capabilities}
+          rules={report.rules}
+          locked={false}
+          onClose={onClose}
+          onSave={(rules) => run(() => datasourceApi.update(single.id, { rules }), "已更新權限")}
+        />
+      );
   }
 
   if (action === "delete") {
-    // 先刪報表、再刪 Project（下層的先刪）：同時選了 Project 與它裡面的內容時才刪得掉
+    // 先刪報表與資料源、再刪 Project（下層的先刪）：同時選了 Project 與它裡面的內容時才刪得掉
     const depth = (id: string): number => {
       const parent = parents(id);
       return parent ? depth(parent) + 1 : 0;
     };
-    const ordered = [...reports, ...[...projects].sort((a, b) => depth(b.id) - depth(a.id))];
+    const ordered = [...contents, ...[...projects].sort((a, b) => depth(b.id) - depth(a.id))];
+    const parts = [
+      reports.length > 0 ? "報表與它的每一版會移到報表庫的垃圾桶，需要時可以請站台管理員救回" : "",
+      sources.length > 0 ? "資料源刪除之後，用到它的報表改用報表裡的資料" : "",
+      projects.length > 0 ? "Project 裡要先沒有其他的內容與下層的 Project" : "",
+    ].filter(Boolean);
     const message = !single
-      ? `刪除${count}？報表與它的每一版會移到報表庫的垃圾桶，需要時可以請站台管理員救回；Project 裡要先沒有其他的報表與下層的 Project。`
+      ? `刪除${count}？${parts.join("；")}。`
       : single.kind === "project"
-        ? `刪除「${single.name}」？Project 裡要先沒有報表與下層的 Project。`
-        : `刪除「${single.name}」與它的每一版？報表會移到報表庫的垃圾桶，需要時可以請站台管理員救回。`;
+        ? `刪除「${single.name}」？Project 裡要先沒有報表、資料源與下層的 Project。`
+        : single.kind === "datasource"
+          ? `刪除資料源「${single.name}」與它的每一版？用到它的報表改用報表裡的資料。`
+          : `刪除「${single.name}」與它的每一版？報表會移到報表庫的垃圾桶，需要時可以請站台管理員救回。`;
     return (
       <ConfirmDialog
-        title={!single ? "刪除" : single.kind === "project" ? "刪除 Project" : "刪除報表"}
+        title={!single ? "刪除" : `刪除${single.kind === "project" ? " " : ""}${KIND_LABELS[single.kind]}`}
         message={message}
         onClose={onClose}
-        onConfirm={() =>
-          run(
-            each(
-              (target) => (target.kind === "project" ? adminApi.deleteProject(target.id) : manageApi.remove(target.id)),
-              ordered,
-            ),
-            "已刪除",
-          )
-        }
+        onConfirm={() => run(each(remove, ordered), "已刪除")}
       />
     );
   }

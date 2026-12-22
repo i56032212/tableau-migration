@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { adminActive, AdminPage } from "./Admin";
 import { AlertButton } from "./Alerts";
 import { api, errorText } from "./api";
-import { DatasourcesPage } from "./Datasources";
+import { DatasourcePage } from "./DatasourcePage";
 import { MySubscriptionsPage, SubscribeButton } from "./Subscribe";
 import {
   CommentsButton,
@@ -45,7 +45,7 @@ import {
 import { SessionGate, UserBar } from "./Session";
 import { SiteShell } from "./Shell";
 import { ExplorePage, ReportPage, SiteHome } from "./Site";
-import { Link, navigate, redirect, reportPath, usePageTitle, viewPath } from "./nav";
+import { ALL_DATASOURCES, Link, navigate, redirect, reportPath, usePageTitle, viewPath } from "./nav";
 import {
   fieldKey,
   filterQuery,
@@ -79,7 +79,7 @@ import { SheetControls } from "./SheetControls";
 import { WorksheetView } from "./WorksheetView";
 
 // 路由：/（首頁）、/explore（探索；?project=<Project> 是那個 Project 的頁面、?type= 內容類型、?q= 搜尋）、/w/<報表>（開啟第一個檢視）、/w/<報表>/views（報表頁）、/w/<報表>/d/<dashboard>、/w/<報表>/s/<工作表>、/w/<報表>/story/<Story>、
-// /w/<報表>/ds/<資料源>、/w/<報表>/edit/<工作表>（桌面版的編輯器）、/admin/<區域>/<分頁>（站台管理）、/subscriptions（我的訂閱）、/datasources（資料源）；?case=<篩選組合>
+// /w/<報表>/ds/<資料源>、/w/<報表>/edit/<工作表>（桌面版的編輯器）、/admin/<區域>/<分頁>（站台管理）、/subscriptions（我的訂閱）、/datasources/<資料源>（資料源頁；/datasources 換到探索的「所有資料源」）；?case=<篩選組合>
 // 檢視的網址參數（照 Tableau 的寫法）：?欄位=值（多個值以逗號分隔）篩選、?參數=值 設定參數；:share=<代號> 是分享連結帶的檢視狀態
 // Tableau 的網址（移轉之前的連結）：/views/<workbook>/<view>、/t/<站台>/views/…、/#/views/…、/#/site/<站台>/views/… → 換到對應的 view
 type Route =
@@ -88,6 +88,7 @@ type Route =
   | { page: "admin"; tab?: string; sub?: string }
   | { page: "subscriptions" }
   | { page: "datasources" }
+  | { page: "source"; datasource: string }
   | { page: "tableau"; workbook: string; view: string | null }
   | { page: "report"; workbook: string }
   | { page: "workbook"; workbook: string }
@@ -105,7 +106,7 @@ function parseRoute(path: string): Route {
   if (parts[0] === "explore") return { page: "explore" };
   if (parts[0] === "admin") return { page: "admin", tab: parts[1], sub: parts[2] };
   if (parts[0] === "subscriptions") return { page: "subscriptions" };
-  if (parts[0] === "datasources") return { page: "datasources" };
+  if (parts[0] === "datasources") return parts[1] ? { page: "source", datasource: parts[1] } : { page: "datasources" };
   // Tableau 的網址：/views/<workbook>/<view>（後面自訂檢視的部分不看）、/t/<站台>/views/…（只有一個站台，站台不看）
   const views = parts[0] === "views" ? 1 : parts[0] === "t" && parts[2] === "views" ? 3 : 0;
   if (views && parts[views]) return { page: "tableau", workbook: parts[views], view: parts[views + 1] ?? null };
@@ -154,7 +155,6 @@ function PageTitle({ title }: { title: string }) {
 const PAGE_TITLES: Partial<Record<Route["page"], string>> = {
   admin: "站台管理",
   subscriptions: "我的訂閱",
-  datasources: "資料源",
 };
 
 export function App() {
@@ -189,7 +189,8 @@ export function App() {
             route.page === "report" ||
             route.page === "admin" ||
             route.page === "subscriptions" ||
-            route.page === "datasources" ? null : (
+            route.page === "datasources" ||
+            route.page === "source" ? null : (
             <WorkbookPage route={route} caseName={caseName} search={location.search} me={me} />
           )}
         </>
@@ -204,11 +205,18 @@ const SITE_PAGES: Partial<Record<Route["page"], string | null>> = {
   explore: "explore",
   report: "explore",
   datasources: "explore",
+  source: "explore",
   subscriptions: null,
   admin: null,
 };
 
-/** 伺服器上的頁面（首頁、探索、報表頁、我的訂閱、資料源、站台管理）：共用的外框裡放那一頁的內容。 */
+/** 之前的資料源頁面（/datasources）：清單併進探索了，換到探索的「所有資料源」。 */
+function ToDatasources() {
+  useEffect(() => redirect(ALL_DATASOURCES), []);
+  return null;
+}
+
+/** 伺服器上的頁面（首頁、探索、報表頁、資料源頁、我的訂閱、站台管理）：共用的外框裡放那一頁的內容。 */
 function SitePage({ route, me, search }: { route: Route; me: Me; search: string }) {
   const page =
     route.page === "home" ? (
@@ -221,8 +229,10 @@ function SitePage({ route, me, search }: { route: Route; me: Me; search: string 
       <AdminPage me={me} tab={route.tab} sub={route.sub} go={navigate} />
     ) : route.page === "subscriptions" ? (
       <MySubscriptionsPage />
+    ) : route.page === "source" ? (
+      <DatasourcePage id={route.datasource} me={me} />
     ) : (
-      <DatasourcesPage me={me} />
+      <ToDatasources />
     );
   // 桌面版沒有這個外框（平常也走不到這幾頁）
   if (me.mode === "desktop") return <main className="home admin">{page}</main>;
@@ -479,6 +489,7 @@ function WorkbookPage({
     | { page: "explore" }
     | { page: "subscriptions" }
     | { page: "datasources" }
+    | { page: "source" }
     | { page: "tableau" }
     | { page: "report" }
   >;

@@ -195,8 +195,17 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   站台管理員能新增與刪除，換擁有者只有現在的擁有者與站台管理員，新的擁有者要有能發布的站台角色；上層鎖定權限
   （含巢狀）時巢狀 Project 的權限要在上層設定。伺服器是 `/api/admin/projects` 放寬加上 `GET /api/manage/projects`、
   `GET /api/projects/{id}/manage`；核心的 `Permissions.leads`（原本的 `_is_leader`）。移動 Project 要目的地的負責人、
-  不能發布的 Project Leader 不能管理是**推定的**（README「已知限制與待驗證」）；資料源與還沒發布的 Tableau workbook
+  不能發布的 Project Leader 不能管理是**推定的**（README「已知限制與待驗證」）；還沒發布的 Tableau workbook
   仍然只有站台管理員。只在瀏覽器（Chromium）裡看過。
+  資料源併進探索、擁有者自己管理（2026-12-22，依說明文件「Manage Content Ownership」與 Permissions 的「Move content」）：
+  資料源列在探索的清單（`/explore?type=datasources`、Project 的頁面與搜尋；之前的 `/datasources` 會換過去），
+  名稱連到新的資料源頁（`/datasources/<資料源>`，`web/src/DatasourcePage.tsx`：用到的報表、欄位、版本）；擁有者、
+  所在 Project 的負責人與站台管理員用每一列的「…」、勾選之後的「動作」與資料源頁的「…」改名、移動、設權限、
+  換擁有者、刪除（`useContentManage` 的 `datasource` 類；`GET /api/manage/datasources`、
+  `GET /api/datasources/{id}/manage`，`PATCH /api/datasources/{id}` 放寬）。新的擁有者要能發布；擁有者要能發布到
+  目的地才能移動，Project 的負責人只能移到自己負責的 Project；鎖定權限的 Project 裡只有負責人與站台管理員能設
+  資料源的權限（Tableau 是在 Project 上設資料源的範本，這裡沒有，**做法不同**）；改名誰能做是**推定的**。站台管理
+  刪除使用者與 Project 時也看資料源。資料源的萃取更新仍然只有站台管理員能排。只在瀏覽器（Chromium）裡看過。
   報表的網址代號（2026-12-21 使用者決定）：只留名稱裡的英數字（`tmig_service.store.new_id`、`url_name`；「Superstore 銷售」
   是 `/w/superstore`，一個英數字都沒有的名稱是 `report`、`report_2`…），只影響之後發布的，已經發布的不變。
   完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、
