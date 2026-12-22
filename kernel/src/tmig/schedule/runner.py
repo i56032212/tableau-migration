@@ -50,6 +50,9 @@ QUEUE = "queue"
 """狀態目錄中「立即執行」的要求。"""
 STATUS = "scheduler.json"
 """狀態目錄中排程器最後回報的時間。"""
+ONCE = "extract:now:"
+"""沒有排程、只執行一次的萃取更新（Tableau 的 Refresh Now）：工作的 id 是 extract:now:<full|incremental>:<報表>，
+只存在於「立即執行」的佇列裡，排程器執行時才由 once_job 組出來。"""
 
 
 def utc_now() -> dt.datetime:
@@ -87,6 +90,8 @@ class Job:
     """不能執行的原因（對應不到報表、排程無法辨識或已暫停）；None 表示可以執行。"""
     suspended: bool = False
     """不能執行只是因為暫停（工作、訂閱或排程）：可以立即執行。"""
+    once: bool = False
+    """沒有排程、只執行一次（立即重新整理）：不在排程資料裡，不排定下次執行、不計連續失敗。"""
 
     @property
     def runnable(self) -> bool:
@@ -95,7 +100,8 @@ class Job:
     def label(self) -> str:
         if self.task is not None:
             mode = "增量" if self.task.refresh == "incremental" else "完整"
-            return f"萃取更新（{mode}）：{self.task.target_name or self.task.content_url or self.task.target_id}"
+            what = "立即重新整理" if self.once else "萃取更新"
+            return f"{what}（{mode}）：{self.task.target_name or self.task.content_url or self.task.target_id}"
         assert self.subscription is not None
         sub = self.subscription
         what = sub.view or sub.workbook_name or sub.workbook or ""
@@ -171,6 +177,39 @@ def plan_jobs(schedules: ScheduleFile, catalog: Catalog) -> list[Job]:
             job.suspended = True
         jobs.append(_check_schedule(job))
     return jobs
+
+
+def once_id(report: str, refresh: str = "full") -> str:
+    """報表（或 pds:<資料源>）立即重新整理一次的工作 id。"""
+    return f"{ONCE}{refresh}:{report}"
+
+
+def once_job(job_id: str, catalog: Catalog) -> Job | None:
+    """立即重新整理的工作（id 見 ONCE）：對象是報表每一個萃取型的資料源，或伺服器上的那個資料源。不是這種 id 時
+    為 None；報表不見了或沒有萃取時回傳不能執行的工作（排程器記為失敗）。"""
+    if not job_id.startswith(ONCE):
+        return None
+    refresh, _, key = job_id.removeprefix(ONCE).partition(":")
+    if refresh not in ("full", "incremental") or not key:
+        return None
+    report = catalog.report(key)
+    source = key.startswith("pds:")
+    task = ExtractTask(
+        id=job_id.removeprefix("extract:"),
+        schedule="",
+        refresh="incremental" if refresh == "incremental" else "full",
+        target_kind="datasource" if source else "workbook",
+        target_name=report.label if report is not None else key,
+        report=key,
+    )
+    job = Job(id=job_id, kind="extract", schedule=None, task=task, once=True)
+    if report is None:
+        job.problem = "找不到這個資料源，或它不是萃取型的" if source else f"找不到報表「{key}」"
+    else:
+        job.targets = [Target(report, ds) for ds in report.extract_datasources()]
+        if not job.targets:
+            job.problem = f"報表「{report.label}」沒有萃取型的資料源"
+    return job
 
 
 def _view_names(report: Report) -> list[str]:
@@ -352,7 +391,8 @@ class Scheduler:
     """依排程執行工作；狀態（每個工作的下次執行時間）與執行紀錄存在 state_dir。
 
     source：每次檢查時重新取得（工作, 時區）；on_result：每次執行後呼叫（例如記下連續失敗、寄信通知）；
-    workers：同時執行的工作數上限（數字，或每次檢查時重新取得的函式；函式回傳 None 時為 DEFAULT_WORKERS）。"""
+    workers：同時執行的工作數上限（數字，或每次檢查時重新取得的函式；函式回傳 None 時為 DEFAULT_WORKERS）；
+    once：「立即執行」的要求不是排程資料裡的工作時，由 id 組出只執行一次的工作（立即重新整理，見 once_job）。"""
 
     def __init__(
         self,
@@ -367,6 +407,7 @@ class Scheduler:
         after_tick: Callable[[list[RunRecord]], list[RunRecord]] | None = None,
         extras: dict[str, Callable[[str, str | None], RunRecord]] | None = None,
         workers: int | Callable[[], int | None] = 1,
+        once: Callable[[str], Job | None] | None = None,
     ) -> None:
         self.all_jobs = list(jobs)
         self.jobs = [j for j in jobs if j.runnable]
@@ -380,6 +421,7 @@ class Scheduler:
         """每次檢查之後（例如資料警示：萃取剛更新的報表與每小時的檢查），回傳的紀錄也寫入 runs.jsonl。"""
         self.extras = extras or {}
         """「立即執行」中其他種類的工作：id 的前綴（例如 alert）→ 執行並回傳紀錄。"""
+        self.once = once
         self._workers = workers
         self.state_path = state_dir / "state.json"
         self.log_path = state_dir / "runs.jsonl"
@@ -558,6 +600,13 @@ class Scheduler:
         self._log(record)
         return record
 
+    def _requested(self, job_id: str) -> Job | None:
+        """「立即執行」要求的工作：排程資料裡的工作，或只執行一次的工作（立即重新整理）。"""
+        job = next((j for j in self.all_jobs if j.id == job_id), None)
+        if job is None and self.once is not None:
+            job = self.once(job_id)
+        return job
+
     def _enqueue_requests(self) -> list[RunRecord]:
         """排隊中的「立即執行」（先排的先）排入佇列；其他種類的工作（extras）直接執行，
         找不到或不能執行的工作記為失敗。"""
@@ -585,7 +634,7 @@ class Scheduler:
                 self._log(record)
                 records.append(record)
                 continue
-            job = next((j for j in self.all_jobs if j.id == job_id), None)
+            job = self._requested(job_id)
             if job is None or (job.problem is not None and not job.suspended):
                 path.unlink(missing_ok=True)
                 records.append(self._failed_request(job_id, job, user))
@@ -619,7 +668,7 @@ class Scheduler:
             if current is None:
                 return None
         else:
-            current = next((j for j in self.all_jobs if j.id == run.job.id), None)
+            current = self._requested(run.job.id)
             if current is None or (current.problem is not None and not current.suspended):
                 return self._failed_request(run.job.id, current, run.requested_by)
         run.job = current
@@ -895,6 +944,7 @@ def extract_handler(config: Path | str | None = None) -> Handler:
 
 
 __all__ = [
+    "ONCE",
     "QUEUE",
     "STATUS",
     "Handler",
@@ -908,6 +958,8 @@ __all__ = [
     "extract_handler",
     "failure_text",
     "last_runs",
+    "once_id",
+    "once_job",
     "plan_jobs",
     "queued",
     "request_run",

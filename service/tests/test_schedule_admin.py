@@ -21,7 +21,7 @@ from tmig.access.permissions import Permissions
 from tmig.cli import main
 from tmig.package import write_package
 from tmig.schedule.model import Schedule, ScheduleError, ScheduleFile
-from tmig.schedule.runner import Job, Scheduler, queued, request_run
+from tmig.schedule.runner import Job, Scheduler, once_job, queued, request_run
 from tmig.verify.run import ensure_data, load_fixture_ir
 from tmig_service.app import create_app
 from tmig_service.auth import AuthSettings
@@ -453,6 +453,102 @@ def test_scheduler_reads_store_queue_and_suspends(tmp_path: Path, package: Path)
     runs = amy.get("/api/admin/runs", params={"job": sub["job"]}).json()
     assert [r["trigger"] for r in runs] == ["manual", "manual", "manual", "schedule"]
     assert all(r["status"] == "failed" for r in runs)
+
+
+def test_refresh_now_without_a_schedule(tmp_path: Path, package: Path) -> None:
+    """立即重新整理（Tableau 對話框的 Refresh Now）：報表的擁有者不必先排程，排入佇列更新一次；排程器執行、
+    記下結果，失敗時通知擁有者。站台上連一個排程都沒有也可以。"""
+    app = make_app(tmp_path)
+    amy, bob, carol = login(app, "amy"), login(app, "bob"), login(app, "carol")
+    report = publish(amy, package)
+    amy.patch(f"/api/admin/reports/{report}", json={"owner": "carol"})
+    url = f"/api/reports/{report}/refresh-extracts"
+    tasks = f"/api/reports/{report}/extract-tasks"
+    # 選單的「重新整理萃取…」：擁有者有，看得到但管不了的人沒有
+    assert carol.get("/api/manage/reports").json()[report]["extract"] is True
+    assert carol.get(f"/api/reports/{report}/manage").json()["can"]["extract"] is True
+    assert bob.get("/api/manage/reports").json() == {}
+    refused = bob.post(url, json={})
+    assert refused.status_code == 403 and "報表的擁有者" in refused.json()["detail"]
+    assert carol.post("/api/reports/nope/refresh-extracts", json={}).status_code == 404
+    assert carol.post(url, json={"refresh": "sometimes"}).status_code == 422
+    assert carol.post(url, json={"schedule": "x"}).status_code == 422
+    # 沒有排程也可以：排入佇列；同一種更新方式已經在排隊時不重複排
+    assert carol.get(tasks).json()["schedules"] == []
+    first = carol.post(url, json={})
+    assert first.status_code == 202, first.text
+    assert first.json()["job"] == f"extract:now:full:{report}"
+    assert first.json()["already"] is False and first.json()["scheduler"]["running"] is False
+    again = carol.post(url, json={"refresh": "full"}).json()
+    assert (again["already"], again["queued"]) == (True, first.json()["queued"])
+    assert carol.post(url, json={"refresh": "incremental"}).json()["already"] is False
+    state = carol.get(tasks).json()
+    assert state["refresh_now"] == {"queued": ["full", "incremental"], "last_run": None}
+    assert state["tasks"] == []
+    # 這不是排程的工作：不能從「立即執行」的端點執行
+    assert amy.post(f"/api/admin/jobs/extract:now:full:{report}/run").status_code == 404
+
+    root = tmp_path / "store"
+    schedules = ScheduleStore(root)
+    sent: list[EmailMessage] = []
+    mail = MailSettings(
+        host="smtp.invalid", sender="bi@example.com", site_url="https://bi.example.com"
+    )
+    policy = FailurePolicy(
+        schedules, SiteStore(root), mail, threshold=3, send=lambda m, _: sent.append(m)
+    )
+    calls: list[tuple[str, str]] = []
+
+    def failing(job: Job) -> str:
+        assert job.task is not None and job.once
+        calls.append((job.id, job.task.refresh))
+        raise RuntimeError("來源資料庫無法連線")
+
+    clock = Clock(dt.datetime(2026, 11, 2, 5, 0, tzinfo=TPE))
+    source = StoreJobs(schedules, ReportStore(root), SiteStore(root), tmp_path / "fixtures")
+    scheduler = Scheduler(
+        [],
+        "UTC",
+        {"extract": failing},
+        schedules.state_dir,
+        clock,
+        source=source,
+        on_result=policy,
+        once=lambda job_id: once_job(job_id, source.catalog()),
+    )
+    records = scheduler.tick()
+    assert [(r.job, r.trigger, r.requested_by, r.status) for r in records] == [
+        (f"extract:now:full:{report}", "manual", "carol", "failed"),
+        (f"extract:now:incremental:{report}", "manual", "carol", "failed"),
+    ]
+    assert calls == [
+        (f"extract:now:full:{report}", "full"),
+        (f"extract:now:incremental:{report}", "incremental"),
+    ]
+    assert queued(schedules.state_dir) == []
+    # 失敗通知報表的擁有者；沒有連續失敗可以記（不在排程資料裡）
+    assert [m["To"] for m in sent] == ["carol@example.com"] * 2
+    assert "萃取更新失敗" in sent[0]["Subject"]
+    body = sent[0].get_content()
+    assert "立即重新整理（完整）：Superstore" in body and "連續失敗" not in body
+    assert schedules.data().extract_refreshes == []
+    failed = carol.get(tasks).json()["refresh_now"]
+    assert failed["queued"] == [] and failed["last_run"]["status"] == "failed"
+
+    # 再按一次，這次成功
+    scheduler.handlers["extract"] = lambda job: "已更新 10 列"
+    clock.now = dt.datetime(2026, 11, 2, 5, 10, tzinfo=TPE)
+    assert carol.post(url, json={}).json()["already"] is False
+    assert [r.status for r in scheduler.tick()] == ["ok"]
+    done = carol.get(tasks).json()["refresh_now"]
+    assert done["queued"] == []
+    assert (done["last_run"]["status"], done["last_run"]["requested_by"]) == ("ok", "carol")
+    assert done["last_run"]["detail"] == "已更新 10 列"
+    # 站台管理員的作業頁與修改紀錄（重複的那一次沒有再記）
+    runs = amy.get("/api/admin/runs").json()
+    assert [r["job"].split(":")[2] for r in runs] == ["full", "incremental", "full"]
+    changes = [c for c in amy.get("/api/admin/changes").json() if c["action"] == "extract.refresh"]
+    assert [(c["user"], c["target"]) for c in changes] == [("carol", report)] * 3
 
 
 def test_scheduler_heartbeat(tmp_path: Path) -> None:

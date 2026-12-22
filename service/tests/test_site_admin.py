@@ -413,13 +413,14 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
     report = published.json()["report"]["id"]
     url = f"/api/admin/reports/{report}"
 
-    # 擁有者：可以改名、換擁有者、設權限、刪除；沒有可以發布的其他 Project 時不能移動
+    # 擁有者：可以改名、換擁有者、設權限、排萃取更新（報表有萃取）、刪除；沒有可以發布的其他 Project 時不能移動
     mine = carol.get(f"/api/reports/{report}/manage").json()
     assert mine["can"] == {
         "rename": True,
         "move": False,
         "owner": True,
         "permissions": True,
+        "extract": True,
         "delete": True,
     }
     assert (mine["owner"], mine["project_path"], mine["rules"]) == ("carol", "預設", [])
@@ -431,7 +432,7 @@ def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
     assert "Read" in mine["capabilities"]
     # 其他人什麼都不能做，也拿不到報表的資料；沒有這份報表是 404
     assert bob.get(f"/api/reports/{report}/manage").json() == {
-        "can": dict.fromkeys(("rename", "move", "owner", "permissions", "delete"), False)
+        "can": dict.fromkeys(("rename", "move", "owner", "permissions", "extract", "delete"), False)
     }
     assert carol.get("/api/reports/nope/manage").status_code == 404
     # 探索的清單：每個人對每一份報表能做的事（與單一報表的相同），只列至少能做一件的

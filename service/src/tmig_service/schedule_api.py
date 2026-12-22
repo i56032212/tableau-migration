@@ -10,6 +10,8 @@
   （報表與伺服器上資料源的擁有者、所在 Project 的負責人也可以替自己的內容排）
 - ``GET    /api/reports/{報表}/extract-tasks``、``GET /api/datasources/{資料源}/extract-tasks``：報表頁與資料源頁的
   「萃取更新」——這一項內容的萃取更新工作與可以選的排程
+- ``POST   /api/reports/{報表}/refresh-extracts``、``POST /api/datasources/{資料源}/refresh-extracts``：立即重新整理
+  （Tableau 的 Refresh Now）——不必先排程，排入排程器的佇列更新一次；能排萃取更新的人都可以
 - ``POST   /api/admin/jobs/{job}/run``：立即執行（排入排程器的佇列；擁有者也可以立即更新自己的報表與資料源的萃取）
 - ``POST   /api/admin/schedules/{id}/run``：立即執行這個排程上所有的工作（暫停的與不能執行的略過）
 - ``GET    /api/admin/runs?job=&limit=``：執行紀錄
@@ -47,7 +49,7 @@ from tmig.schedule.model import (
     Subscription,
     zone_info,
 )
-from tmig.schedule.runner import Job, plan_jobs
+from tmig.schedule.runner import Job, once_id, plan_jobs
 from tmig_service.access import Grant, Rights
 from tmig_service.schedules import SUSPEND_AFTER, ScheduleStore
 from tmig_service.site import SiteStore
@@ -88,6 +90,12 @@ class TaskCreate(BaseModel):
     schedule: str = Field(min_length=1)
     refresh: Literal["full", "incremental"] = "full"
     priority: int | None = Field(default=None, ge=1, le=100)
+
+
+class RefreshNow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh: Literal["full", "incremental"] = "full"
 
 
 class TaskPatch(BaseModel):
@@ -514,10 +522,19 @@ def schedule_router(
         planned = jobs(data)
         last = schedules.last_runs()
         tasks = [task_json(t, data, planned, last, now) for t in data.extract_refreshes]
+        status = schedules.status(now)
+        # 立即重新整理（沒有排程的那一種）：排隊中的與最後一次的結果
+        once = {mode: once_id(key, mode) for mode in ("full", "incremental")}
+        waiting = {str(q.get("job")) for q in status["queued"]}
+        finished = [last[job] for job in once.values() if job in last]
         return {
             "timezone": data.timezone,
-            "scheduler": schedules.status(now),
+            "scheduler": status,
             "extract": extract,
+            "refresh_now": {
+                "queued": [mode for mode, job in once.items() if job in waiting],
+                "last_run": max(finished, key=lambda r: str(r.get("finished") or ""), default=None),
+            },
             "schedules": [
                 schedule_json(s, data, now)
                 for s in data.schedules
@@ -526,32 +543,75 @@ def schedule_router(
             "tasks": [t for t in tasks if key in t["reports"]],
         }
 
-    @router.get("/api/reports/{report_id}/extract-tasks")
-    def report_tasks(report_id: str, request: Request) -> dict[str, Any]:
-        """報表頁的「萃取更新」（Tableau 內容的「重新整理萃取」）：這份報表的萃取更新工作與可以選的排程。
-        站台管理員與報表的擁有者（含 Project 的負責人）可以看；排程本身只有站台管理員可以建立。"""
+    def report_content(request: Request, report_id: str, doing: str) -> tuple[Identity, bool]:
+        """報表的萃取更新誰能動：站台管理員與報表的擁有者（含 Project 的負責人）。回傳（登入者,
+        報表有沒有萃取型的資料源）。"""
         user = actor(request)
         report = catalog().report(report_id)
         if report is None or report_id.startswith(SOURCE_PREFIX):
             raise HTTPException(404, f"找不到報表「{report_id}」")
         if not is_admin(user) and not owns(user, report_id):
-            raise HTTPException(403, owner_only([report_id], "排程萃取更新"))
-        return content_tasks(report_id, bool(report.extract_datasources()))
+            raise HTTPException(403, owner_only([report_id], doing))
+        return user, bool(report.extract_datasources())
 
-    @router.get("/api/datasources/{datasource_id}/extract-tasks")
-    def datasource_tasks(datasource_id: str, request: Request) -> dict[str, Any]:
-        """資料源頁的「萃取更新」：伺服器上這個資料源的萃取更新工作與可以選的排程。站台管理員、資料源的
-        擁有者與所在 Project 的負責人可以看（Tableau：排萃取更新要管理員或資料擁有者的權限）；Live 的資料源
-        沒有萃取可以更新（extract 為 False）。"""
+    def source_content(request: Request, datasource_id: str, doing: str) -> tuple[Identity, bool]:
+        """伺服器上資料源的萃取更新誰能動：站台管理員、資料源的擁有者與所在 Project 的負責人（Tableau：排萃取
+        更新要管理員或資料擁有者的權限）。回傳（登入者, 是不是萃取型的——Live 的資料源沒有萃取可以更新）。"""
         user = actor(request)
         allowed = source_access(user, datasource_id) if source_access is not None else None
         if allowed is None:
             raise HTTPException(404, "找不到資料源")
         key = f"{SOURCE_PREFIX}{datasource_id}"
         if not allowed:
-            raise HTTPException(403, owner_only([key], "排程萃取更新"))
+            raise HTTPException(403, owner_only([key], doing))
         source = catalog().report(key)
-        return content_tasks(key, source is not None and bool(source.extract_datasources()))
+        return user, source is not None and bool(source.extract_datasources())
+
+    @router.get("/api/reports/{report_id}/extract-tasks")
+    def report_tasks(report_id: str, request: Request) -> dict[str, Any]:
+        """報表頁的「萃取更新」（Tableau 內容的「重新整理萃取」）：這份報表的萃取更新工作與可以選的排程。
+        站台管理員與報表的擁有者（含 Project 的負責人）可以看；排程本身只有站台管理員可以建立。"""
+        _, extract = report_content(request, report_id, "排程萃取更新")
+        return content_tasks(report_id, extract)
+
+    @router.get("/api/datasources/{datasource_id}/extract-tasks")
+    def datasource_tasks(datasource_id: str, request: Request) -> dict[str, Any]:
+        """資料源頁的「萃取更新」：伺服器上這個資料源的萃取更新工作與可以選的排程（extract：是不是萃取型的）。"""
+        _, extract = source_content(request, datasource_id, "排程萃取更新")
+        return content_tasks(f"{SOURCE_PREFIX}{datasource_id}", extract)
+
+    def refresh_now(user: Identity, key: str, extract: bool, refresh: str) -> dict[str, Any]:
+        """立即重新整理（Tableau 對話框的 Refresh Now）：不必先排程，排入排程器的佇列更新一次。同一項內容、
+        同一種更新方式已經在排隊時不重複排（already 為 True）。"""
+        if not extract:
+            what = "這個資料源" if key.startswith(SOURCE_PREFIX) else "這份報表"
+            raise _bad(f"{what}沒有萃取可以更新")
+        job = once_id(key, refresh)
+        waiting = next((q for q in schedules.status()["queued"] if q.get("job") == job), None)
+        if waiting is not None:
+            return {
+                "queued": waiting.get("id"),
+                "job": job,
+                "already": True,
+                "scheduler": schedules.status(),
+            }
+        request_id = schedules.request_run(job, user.username)
+        SiteStore(schedules.root).record(
+            user.username, "extract.refresh", key, {"refresh": refresh}
+        )
+        return {"queued": request_id, "job": job, "already": False, "scheduler": schedules.status()}
+
+    @router.post("/api/reports/{report_id}/refresh-extracts", status_code=202)
+    def refresh_report(report_id: str, body: RefreshNow, request: Request) -> dict[str, Any]:
+        user, extract = report_content(request, report_id, "立即重新整理萃取")
+        return refresh_now(user, report_id, extract, body.refresh)
+
+    @router.post("/api/datasources/{datasource_id}/refresh-extracts", status_code=202)
+    def refresh_datasource(
+        datasource_id: str, body: RefreshNow, request: Request
+    ) -> dict[str, Any]:
+        user, extract = source_content(request, datasource_id, "立即重新整理萃取")
+        return refresh_now(user, f"{SOURCE_PREFIX}{datasource_id}", extract, body.refresh)
 
     @router.post("/api/admin/extract-tasks", status_code=201)
     def create_task(body: TaskCreate, request: Request) -> dict[str, Any]:

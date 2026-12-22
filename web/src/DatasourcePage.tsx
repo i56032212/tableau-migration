@@ -49,7 +49,13 @@ export function DatasourcePage({ id, me }: { id: string; me: Me }) {
     },
   });
   // 能不能排由伺服器決定：不能排的人、Live 的資料源沒有這個分頁
-  const extract = useExtracts({ kind: "datasource", id, enabled: !!me.user && !!detail?.extract, revision });
+  const extract = useExtracts({
+    kind: "datasource",
+    id,
+    enabled: !!me.user && !!detail?.extract,
+    revision,
+    name: detail?.name,
+  });
   const schedulable = !!extract.extracts;
   useEffect(() => {
     // 交給別人、移走之後不能再排：分頁不見了就回到第一個

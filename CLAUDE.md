@@ -215,6 +215,17 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   站台管理員能設定（報表的也是）。Project 的負責人可以排是**推定的**；沒有 Tableau 對話框的「立即重新整理」
   （沒有排程也更新一次）、一次只能排一個、**報表的選單還沒有這一項**。只在瀏覽器（Chromium）裡看過，排的工作
   沒有實際執行過（排程器沒有啟動）。
+  報表的選單與立即重新整理（2026-12-23，補上一批還差的兩項；對話框的兩個分頁看了「Refresh Data on a Schedule」的
+  畫面，另依「Permission Capabilities and Templates」「Server Settings」的文字）：有萃取的報表，選單也有
+  「重新整理萃取…」（`/api/manage/reports` 的 can 多了 `extract`，`admin_router` 的 `has_extract`）；對話框
+  （`ScheduleExtractDialog`）改成兩個分頁——「立即重新整理」（Tableau 的 Refresh Now：不必先排程，排進排程器的
+  佇列更新一次；`POST /api/reports/{id}/refresh-extracts`、`/api/datasources/{id}/refresh-extracts`）與「排程」；
+  報表頁與資料源頁的「萃取更新」分頁多了「立即重新整理…」與上一次的結果。立即重新整理不是排程資料裡的工作：
+  佇列裡的 id 是 `extract:now:<full|incremental>:<報表或 pds:資料源>`，排程器執行時才由
+  `tmig.schedule.runner.once_job` 組出來（`Scheduler` 的 `once`、`Job.once`；不排定下次執行、不計連續失敗，失敗時
+  照樣通知擁有者，成功之後資料警示照樣檢查）。「立即重新整理」分頁的內容、預設開在哪個分頁、誰能做是**推定的**；
+  沒有 Refresh Extracts 的能力與關掉手動執行的設定（Tableau 的 Run Now）、一次只能一個。只在瀏覽器（Chromium）裡
+  看過；測試裡的排程器執行過立即重新整理的要求，但萃取更新本身是假的處理程式。
   報表的網址代號（2026-12-21 使用者決定）：只留名稱裡的英數字（`tmig_service.store.new_id`、`url_name`；「Superstore 銷售」
   是 `/w/superstore`，一個英數字都沒有的名稱是 `report`、`report_2`…），只影響之後發布的，已經發布的不變。
   完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、

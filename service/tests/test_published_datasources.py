@@ -17,12 +17,12 @@ from tmig.access.permissions import Permissions
 from tmig.catalog import Catalog
 from tmig.parser.published import merge_published
 from tmig.schedule.model import ScheduleFile
-from tmig.schedule.runner import plan_jobs
+from tmig.schedule.runner import Job, Scheduler, once_job, plan_jobs
 from tmig.verify.run import ensure_data, load_fixture_ir
 from tmig_service.app import create_app
 from tmig_service.auth import AuthSettings
 from tmig_service.datasources import DatasourceStore, uses_published
-from tmig_service.schedules import store_reports
+from tmig_service.schedules import FailurePolicy, ScheduleStore, StoreJobs, store_reports
 from tmig_service.site import SiteStore
 from tmig_service.store import ReportStore
 
@@ -546,6 +546,76 @@ def test_owner_schedules_extract_refresh_of_own_datasource(
         "/api/admin/extract-tasks", json={"report": f"pds:{other}", "schedule": daily["id"]}
     )
     assert none.status_code == 422 and "不是萃取型" in none.json()["detail"]
+    live_now = carol.post(f"/api/datasources/{other}/refresh-extracts", json={})
+    assert live_now.status_code == 422 and "沒有萃取可以更新" in live_now.json()["detail"]
+
+
+def test_owner_refreshes_datasource_extract_now(fixtures: Path, tmp_path: Path, tdsx: Path) -> None:
+    """立即重新整理（Tableau 對話框的 Refresh Now）：資料源的擁有者不必先排程，更新伺服器上的那一份一次；
+    更新完資料源頁的「萃取更新」時間跟著變。看得到但管不了的人不行。"""
+    settings = AuthSettings(
+        mode="dev",
+        directory=Directory.model_validate(MANAGE_DIRECTORY),
+        permissions=Permissions.model_validate(MANAGE_PERMISSIONS),
+    )
+    app = create_app(
+        fixtures, tmp_path / "no-web", auth=settings, store=ReportStore(tmp_path / "store")
+    )
+    amy, bob, carol, dan, erin = (
+        login(app, name) for name in ("amy", "bob", "carol", "dan", "erin")
+    )
+    source = publish(carol, tdsx)["id"]
+    url = f"/api/datasources/{source}/refresh-extracts"
+    everyone = {
+        "grantee": {"kind": "group", "name": "All Users"},
+        "capabilities": {"Read": "Allow"},
+    }
+    assert carol.patch(f"/api/datasources/{source}", json={"rules": [everyone]}).status_code == 200
+    for other in (bob, dan, erin):
+        refused = other.post(url, json={})
+        assert refused.status_code == 403 and "資料源的擁有者" in refused.json()["detail"]
+    assert carol.post("/api/datasources/nope/refresh-extracts", json={}).status_code == 404
+    queued = carol.post(url, json={"refresh": "incremental"})
+    assert queued.status_code == 202, queued.text
+    job_id = f"extract:now:incremental:pds:{source}"
+    assert (queued.json()["job"], queued.json()["already"]) == (job_id, False)
+    assert carol.post(url, json={"refresh": "incremental"}).json()["already"] is True
+    state = carol.get(f"/api/datasources/{source}/extract-tasks").json()
+    assert state["refresh_now"] == {"queued": ["incremental"], "last_run": None}
+
+    root = tmp_path / "store"
+    schedules = ScheduleStore(root)
+    jobs = StoreJobs(schedules, ReportStore(root), SiteStore(root), fixtures)
+    handled: list[tuple[str, list[str], str]] = []
+
+    def handle(job: Job) -> str:
+        assert job.task is not None
+        handled.append((job.id, [t.describe() for t in job.targets], job.task.refresh))
+        return "資料源：Orders 3 列"
+
+    scheduler = Scheduler(
+        [],
+        "UTC",
+        {"extract": handle},
+        schedules.state_dir,
+        source=jobs,
+        on_result=FailurePolicy(schedules, SiteStore(root)),
+        once=lambda found: once_job(found, jobs.catalog()),
+    )
+    before = amy.get(f"/api/datasources/{source}").json()["refreshed_at"]
+    (record,) = scheduler.tick()
+    assert (record.job, record.status, record.requested_by) == (job_id, "ok", "carol")
+    assert handled == [(job_id, ["資料源：Orders"], "incremental")]
+    # 更新的是伺服器上的那一份：資料源頁的萃取更新時間跟著變
+    after = amy.get(f"/api/datasources/{source}").json()["refreshed_at"]
+    assert after == record.finished and after != before
+    last = carol.get(f"/api/datasources/{source}/extract-tasks").json()["refresh_now"]
+    assert last["queued"] == [] and last["last_run"]["status"] == "ok"
+    # 資料源刪掉之後才輪到的要求：記為失敗，不影響排程器
+    assert carol.post(url, json={}).status_code == 202
+    assert carol.delete(f"/api/datasources/{source}").status_code == 204
+    (gone,) = scheduler.tick()
+    assert gone.status == "failed" and "找不到這個資料源" in gone.detail
 
 
 def test_rejects_unsafe_content_url(tmp_path: Path) -> None:

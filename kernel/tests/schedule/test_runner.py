@@ -14,7 +14,16 @@ from tmig.catalog import Catalog, Report
 from tmig.cli import main
 from tmig.ir import ExtractConnection, load_ir
 from tmig.schedule.model import ScheduleFile
-from tmig.schedule.runner import Job, Scheduler, extract_handler, last_runs, plan_jobs
+from tmig.schedule.runner import (
+    Job,
+    Scheduler,
+    extract_handler,
+    last_runs,
+    once_id,
+    once_job,
+    plan_jobs,
+    request_run,
+)
 
 from ..data.test_extract_refresh import ORDERS, PEOPLE, build_report
 
@@ -217,6 +226,68 @@ def test_manual_run_and_missing_handler(tmp_path: Path, catalog: Catalog) -> Non
     record = scheduler.run(job)
     assert record.status == "failed" and record.detail == "排程器沒有設定處理萃取更新的程式"
     assert record.due == at(2, 5).isoformat()
+
+
+def test_refresh_once_without_a_schedule(tmp_path: Path, catalog: Catalog) -> None:
+    """立即重新整理（Tableau 的 Refresh Now）：不在排程資料裡的萃取更新，由佇列裡的 id 組出只執行一次的工作。"""
+    job_id = once_id("sales", "incremental")
+    assert job_id == "extract:now:incremental:sales"
+    job = once_job(job_id, catalog)
+    assert job is not None and job.once and job.runnable and job.schedule is None
+    assert job.label() == "立即重新整理（增量）：sales"
+    assert [t.describe() for t in job.targets] == ["sales／ds_orders"]
+    assert job.task is not None and job.task.refresh == "incremental" and job.task.report == "sales"
+    # 不是這種 id、更新方式不對：不是立即重新整理；報表不見了：不能執行
+    assert once_job("extract:t1", catalog) is None
+    assert once_job("extract:now:sometimes:sales", catalog) is None
+    gone = once_job(once_id("nope"), catalog)
+    assert gone is not None and gone.problem == "找不到報表「nope」"
+    missing = once_job(once_id("pds:nope"), catalog)
+    assert missing is not None and missing.problem == "找不到這個資料源，或它不是萃取型的"
+
+    clock = Clock(at(2, 5))
+    calls: list[tuple[str, str, bool]] = []
+    results: list[tuple[str, bool]] = []
+
+    def handle(job: Job) -> str:
+        assert job.task is not None
+        calls.append((job.id, job.task.refresh, job.once))
+        return "ok"
+
+    state = tmp_path / "state"
+    jobs = plan_jobs(SCHEDULES, catalog)
+    scheduler = Scheduler(
+        jobs,
+        "Asia/Taipei",
+        {"extract": handle},
+        state,
+        clock,
+        on_result=lambda job, record: results.append((job.id, job.once)),
+        once=lambda found: once_job(found, catalog),
+    )
+    scheduler.tick()  # 第一次只排定排程的工作
+    request_run(state, once_id("sales"), "carol")
+    request_run(state, once_id("nope"), "carol")
+    request_run(state, "extract:t1", "amy")
+    records = scheduler.tick()
+    assert [(r.job, r.status, r.trigger, r.requested_by) for r in records] == [
+        ("extract:now:full:nope", "failed", "manual", "carol"),
+        ("extract:now:full:sales", "ok", "manual", "carol"),
+        ("extract:t1", "ok", "manual", "amy"),
+    ]
+    assert records[0].detail == "不能執行：找不到報表「nope」"
+    assert calls == [("extract:now:full:sales", "full", True), ("extract:t1", "full", False)]
+    assert results == [("extract:now:full:sales", True), ("extract:t1", False)]
+    # 只執行一次：不排定下次執行，佇列清空
+    assert not any(key.startswith("extract:now") for key in scheduler.due)
+    assert list((state / "queue").glob("*.json")) == []
+    assert last_runs(state)["extract:now:full:sales"]["status"] == "ok"
+
+    # 沒有給 once 的排程器（排程檔模式）：這種要求記為找不到工作
+    plain = Scheduler(jobs, "Asia/Taipei", {"extract": handle}, tmp_path / "plain", clock)
+    request_run(tmp_path / "plain", once_id("sales"), "carol")
+    (record,) = plain.run_requests()
+    assert record.status == "failed" and record.detail == "找不到工作 extract:now:full:sales"
 
 
 def test_serve_loop(tmp_path: Path, catalog: Catalog) -> None:

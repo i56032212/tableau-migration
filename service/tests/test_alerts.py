@@ -232,6 +232,12 @@ def test_checker_frequency_and_failures(tmp_path: Path) -> None:
     clock.now += dt.timedelta(minutes=30)
     assert checker([]) == []
     refreshed = RunRecord("extract:t1", "extract", "", "", "", "ok", "")
+    # 立即重新整理（沒有排程的萃取更新，不在排程的工作裡）成功之後也算：由工作的 id 找到報表；失敗的不算
+    once = RunRecord("extract:now:full:superstore_demo", "extract", "", "", "", "ok", "")
+    assert checker.refreshed([once]) == {"superstore_demo"}
+    assert checker.refreshed([refreshed]) == set()  # 這個測試沒有排程的工作
+    failed = RunRecord("extract:now:full:superstore_demo", "extract", "", "", "", "failed", "")
+    assert checker.refreshed([failed]) == set()
     checker.refreshed = lambda records: {"superstore_demo"} if records else set()  # type: ignore[method-assign]
     (again,) = checker([refreshed])
     assert again.detail == "條件成立，這段期間已經寄過" and len(sent) == 1

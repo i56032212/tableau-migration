@@ -1,7 +1,7 @@
 """伺服器上的 Published Data Source（端到端）：在探索發布 .tdsx，資料源列在探索的清單（所有資料源、Project 的
 頁面與搜尋），擁有者、Project 的負責人與站台管理員用每一列的「…」與勾選之後的「動作」管理；資料源頁列出用到它的
 報表、欄位與版本；排程管理可以為資料源新增萃取更新，擁有者也可以自己排（選單的「重新整理萃取…」與資料源頁的
-「萃取更新」分頁）。
+「萃取更新」分頁），或不排程、立即重新整理一次。
 
 需要建置好的檢視器（web/dist）與 Playwright 的 Chromium；缺少時略過。
 """
@@ -25,9 +25,12 @@ from test_published_datasources import (  # noqa: F401
 
 from tmig.access.directory import Directory
 from tmig.access.permissions import Permissions
+from tmig.schedule.runner import Job, Scheduler, once_job
 from tmig_service.auth import AuthSettings
 from tmig_service.background import running_server
 from tmig_service.datasources import DatasourceStore
+from tmig_service.schedules import FailurePolicy, ScheduleStore, StoreJobs
+from tmig_service.site import SiteStore
 from tmig_service.store import ReportStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -317,8 +320,8 @@ def test_owner_schedules_extract_refresh_of_datasource(
     tmp_path: Path,
 ) -> None:
     """資料源的擁有者（不是站台管理員）替自己的資料源排萃取更新：清單與資料源頁「…」的「重新整理萃取…」
-    （Tableau 的 Actions > Refresh Extracts：選管理員建立的排程、完整或增量），與資料源頁的「萃取更新」分頁
-    （立即執行、移除）。看得到但管不了的人沒有這一項，也沒有這個分頁。"""
+    （Tableau 的 Actions > Refresh Extracts：立即重新整理，或選管理員建立的排程、完整或增量），與資料源頁的
+    「萃取更新」分頁（立即執行、移除、立即重新整理）。看得到但管不了的人沒有這一項，也沒有這個分頁。"""
     from playwright.sync_api import expect, sync_playwright
 
     settings = AuthSettings(
@@ -381,6 +384,10 @@ def test_owner_schedules_extract_refresh_of_datasource(
             ["下載", "重新命名…", "移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"]
         )
         items.filter(has_text="重新整理萃取…").click()
+        # 與 Tableau 的對話框相同有兩個分頁：先是立即重新整理，選排程在另一個分頁
+        expect(dialog.get_by_role("tab")).to_have_text(["立即重新整理", "排程"])
+        expect(dialog).to_contain_text("現在就更新資料源「Orders」的萃取一次，不必先排程")
+        dialog.get_by_role("tab", name="排程").click()
         expect(dialog).to_contain_text("選擇資料源「Orders」的萃取要依哪一個排程更新")
         expect(dialog.get_by_label("排程").locator("option")).to_have_text(
             [re.compile("^每天早上（"), re.compile("^每週一早上（")]
@@ -391,7 +398,7 @@ def test_owner_schedules_extract_refresh_of_datasource(
         expect(status).to_have_text("已排程「Orders」的萃取更新：每天早上")
         expect(dialog).to_have_count(0)
 
-        # 勾選之後的「動作」：選一個資料源時可以排；也選了報表時沒有這一項
+        # 勾選之後的「動作」：選一個資料源時可以排
         row.get_by_role("checkbox").check()
         page.get_by_role("button", name="動作", exact=True).click()
         expect(items).to_have_text(["移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"])
@@ -413,6 +420,7 @@ def test_owner_schedules_extract_refresh_of_datasource(
         # 標題旁邊的「…」：對話框說明已經排的；再排一個，分頁跟著更新
         page.locator(".report-title").get_by_role("button", name="「Orders」的動作").click()
         items.filter(has_text="重新整理萃取…").click()
+        dialog.get_by_role("tab", name="排程").click()
         expect(dialog).to_contain_text("已經排的：每天早上。")
         dialog.get_by_label("排程").select_option(made["每週一早上"])
         dialog.get_by_role("button", name="排程重新整理").click()
@@ -432,8 +440,63 @@ def test_owner_schedules_extract_refresh_of_datasource(
         expect(rows).to_have_count(1)
         expect(tabs.get_by_role("button", name="萃取更新")).to_have_text("萃取更新1")
 
-        # 站台管理員的排程頁看得到同一個工作
+        # 立即重新整理（Tableau 的 Refresh Now）：不必排程，排進佇列更新一次；排程器還沒執行時先說明
+        extracts.get_by_role("button", name="立即重新整理…").click()
+        expect(dialog.get_by_role("tab", name="立即重新整理")).to_have_attribute(
+            "aria-selected", "true"
+        )
+        expect(dialog).to_contain_text("排程器沒有在執行")
+        dialog.get_by_role("radio", name="增量更新").check()
+        dialog.get_by_role("button", name="立即重新整理").click()
+        expect(dialog).to_have_count(0)
+        expect(extracts.get_by_role("status")).to_have_text(
+            "已排入「Orders」的立即重新整理；排程器沒有在執行，要等站台管理員啟動之後才會更新"
+        )
+        waiting = extracts.locator("[data-refresh=queued]")
+        expect(waiting).to_have_text("立即重新整理排隊中（增量）。")
+        # 排程器執行（測試裡直接跑一次，萃取更新本身換成假的）：分頁顯示結果，資料源的萃取更新時間跟著變
+        root = tmp_path / "store"
+        jobs = StoreJobs(ScheduleStore(root), ReportStore(root), SiteStore(root), fixtures)
+        scheduler = Scheduler(
+            [],
+            "UTC",
+            {"extract": lambda job: "資料源：Orders 3 列"},
+            ScheduleStore(root).state_dir,
+            source=jobs,
+            on_result=FailurePolicy(ScheduleStore(root), SiteStore(root)),
+            once=lambda job_id: once_job(job_id, jobs.catalog()),
+        )
+        # 佇列裡有兩個：稍早按的「立即執行」（排程的工作）與這一次的立即重新整理
+        assert sorted(r.status for r in scheduler.run_requests()) == ["ok", "ok"]
+        page.reload()
+        tabs.get_by_role("button", name="萃取更新").click()
+        expect(waiting).to_have_count(0)
+        last = extracts.locator("[data-refresh=last]")
+        expect(last).to_contain_text("上次立即重新整理：成功")
+        expect(last).to_contain_text("（carol）")
+        # 失敗時原因直接寫在分頁上：擁有者看不到站台管理的作業頁
+        again = page.request.post(
+            f"{url}/api/datasources/{source}/refresh-extracts", data={"refresh": "full"}
+        )
+        assert again.status == 202
+
+        def broken(job: Job) -> str:
+            raise RuntimeError("來源資料庫無法連線")
+
+        scheduler.handlers["extract"] = broken
+        assert [r.status for r in scheduler.run_requests()] == ["failed"]
+        page.reload()
+        tabs.get_by_role("button", name="萃取更新").click()
+        expect(last).to_contain_text("上次立即重新整理：失敗")
+        expect(last).to_contain_text("（carol）：")
+        expect(last).to_contain_text("來源資料庫無法連線")
+
+        # 站台管理員的排程頁看得到同一個工作；作業頁列出立即重新整理的那一次
         sign_in("amy")
+        page.goto(f"{url}/admin/jobs")
+        once = page.locator(f"tr[data-run='extract:now:incremental:pds:{source}']")
+        expect(once).to_contain_text("資料源：Orders（立即重新整理，增量）")
+        expect(once).to_have_attribute("data-status", "ok")
         tasks = api.get(f"{url}/api/admin/schedules").json()["extract_tasks"]
         assert [(t["targets"], t["schedule_name"], t["refresh"]) for t in tasks] == [
             (["資料源：Orders"], "每天早上", "incremental")

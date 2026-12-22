@@ -724,8 +724,25 @@ def create_app(
                         )
                 return found
 
+            def has_extract(report: str) -> bool:
+                """報表有沒有萃取型的資料源（有才能排萃取更新；IR 用查詢服務的快取）。"""
+                from tmig.ir import has_local_data
+
+                try:
+                    loaded = workspace.get(report)
+                except Exception:  # 解析不了的報表不能排程
+                    return False
+                return any(has_local_data(ds.connection) for ds in loaded.ir.datasources)
+
             app.include_router(
-                admin_router(site, store, rights, authenticator.identity, workspace.datasources)
+                admin_router(
+                    site,
+                    store,
+                    rights,
+                    authenticator.identity,
+                    workspace.datasources,
+                    has_extract,
+                )
             )
             app.include_router(
                 alert_router(

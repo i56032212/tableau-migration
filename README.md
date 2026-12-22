@@ -502,8 +502,8 @@ Tableau 下線後，Published Data Source 也發布到新平台（有報表庫�
   之前的 `/datasources` 會換到探索的「所有資料源」
 - 萃取更新：排程管理的「新增萃取更新」可以選資料源，更新伺服器上的那一份（一次）；匯入的 Tableau 工作中對象是
   Published Data Source 的也一樣。更新成功後用到它的報表的資料警示跟著檢查。資料源的擁有者與所在 Project 的負責人
-  也可以自己排（2026-12-22）：選單的「重新整理萃取…」與資料源頁的「萃取更新」分頁，見「檢視者的工具」的
-  「內容的管理」
+  也可以自己排（2026-12-22）：選單的「重新整理萃取…」與資料源頁的「萃取更新」分頁；不排程、立即重新整理一次
+  也可以（2026-12-23）。見「檢視者的工具」的「內容的管理」
 - 桌面版發布（與 Tableau Desktop 的「發布資料源」相同）：報表中的一個資料源存成資料源套件（.tmigds：資料源的定義、
   計算欄位用到的參數與萃取，不含任何帳號密碼）上傳。新的資料源由伺服器配給網址名稱（取名稱中的英數字，沒有時用
   資料源的 id，不與現有的重複）；同一個 Project 中已經有同名的資料源時先確認要不要覆蓋；已經連到伺服器上的資料源時
@@ -1592,9 +1592,18 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
     - 萃取更新（2026-12-22；萃取型的資料源才有；`GET /api/datasources/{資料源}/extract-tasks`，
       `web/src/ReportManage.tsx`）：站台管理員、資料源的擁有者與所在 Project 的負責人。選單的「重新整理萃取…」
       （Tableau 的 Actions > Refresh Extracts；清單每一列與資料源頁的「…」，勾選一個資料源之後的「動作」）開對話框，
-      從站台管理員建立的排程中選一個（清單）、選完整或增量（單選），按「排程重新整理」；資料源頁的「萃取更新」
-      分頁列出已經排的（排程、更新方式、下次與上次執行、狀態），可以新增、立即執行、繼續暫停的工作與移除。
-      排的工作與站台管理員在排程管理看到的是同一個（對象是伺服器上的那一份萃取）
+      與 Tableau 的相同有兩個分頁（2026-12-23）：
+      - 「立即重新整理」（Tableau 的 Refresh Now；`POST /api/datasources/{資料源}/refresh-extracts`）：不必先排程，
+        選完整或增量，排進排程器的佇列更新一次——站台上一個排程都沒有也可以。同一項內容、同一種更新方式已經在
+        排隊時不重複排；排程器沒有在執行時先說明。更新失敗時與排程的萃取更新一樣寄信給擁有者（有郵件設定時）
+      - 「排程」：從站台管理員建立的排程中選一個（清單）、選完整或增量（單選），按「排程重新整理」
+
+      資料源頁的「萃取更新」分頁列出已經排的（排程、更新方式、下次與上次執行、狀態），可以新增、立即執行、繼續
+      暫停的工作與移除；「立即重新整理…」開同一個對話框，下面顯示排隊中的與上一次立即重新整理的結果（失敗時
+      連同原因：擁有者看不到站台管理的作業頁）。
+      排的工作與站台管理員在排程管理看到的是同一個（對象是伺服器上的那一份萃取）；立即重新整理不是排程的工作
+      （工作的 id 是 `extract:now:<完整或增量>:<對象>`，`tmig.schedule.runner.once_job`），執行的結果列在站台管理的
+      「作業」頁
     - 站台管理：還擁有資料源的使用者、裡面還有資料源的 Project 不能刪除；刪除使用者或群組、群組改名時資料源的
       權限規則跟著整理
     依 Tableau 的文件做，沒寫明的是推定的，見「已知限制與待驗證」的「資料源的管理」
@@ -1611,7 +1620,9 @@ API 見 `tmig_service.publishing`（發布、版本、比較、回復、下載�
   - 萃取更新（報表頁的「萃取更新」分頁，能排的人才有；`GET /api/reports/{報表}/extract-tasks`）：擁有者與 Project 的負責人替這份報表選站台管理員建立的
     排程（完整或增量）、立即執行、繼續暫停的工作、移除，並看到下次執行的時間與上次執行的結果；排程本身仍然只有
     站台管理員能建立（伺服器上的資料源見上面「資料源」的「萃取更新」）。新增的對話框與資料源的相同（排程的清單、
-    更新方式的單選）
+    更新方式的單選）。2026-12-23：有萃取的報表，選單（探索清單每一列與報表頁的「…」、勾選一個之後的「動作」）也有
+    「重新整理萃取…」，分頁上多了「立即重新整理…」——與資料源同一個對話框（立即重新整理、排程兩個分頁；
+    `POST /api/reports/{報表}/refresh-extracts`）
   - 伺服器拒絕時（例如同一個 Project 裡已經有同名的報表），原因顯示在對話框上面，對話框不關
 - **瀏覽器分頁的標題**：檢視是「view 的名稱 - 報表的名稱」，報表頁是報表的名稱，探索是「探索」或 Project 的名稱，
   資料源頁是資料源的名稱，站台管理、我的訂閱是頁面的名稱；桌面版的視窗標題不跟著變
@@ -2787,7 +2798,8 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   - 與 Tableau 不同的：Tableau 每一列都有「…」、做不到的動作
     是灰的，這裡一列的「…」只列出能做的（沒有就不顯示），「動作」選單才是灰的；刪除 Project 要先清空（Tableau 是
     連同裡面的內容一起刪）；「動作」的權限一次只能設定一個項目；選單沒有「編輯活頁簿」「標籤」「顯示分頁」；
-    「重新整理萃取」只有資料源的選單有（2026-12-22），報表的萃取更新在報表頁的分頁；「新增」只有 Project 與發布資料源，沒有上傳活頁簿（報表從桌面版
+    「重新整理萃取…」報表（有萃取的）與資料源的選單都有（2026-12-23），一次只能選一個；「新增」只有 Project 與
+    發布資料源，沒有上傳活頁簿（報表從桌面版
     發布）、活頁簿、流程與集合；清單沒有格狀的檢視；還沒發布的 Tableau workbook 列在 Project 的頁面上是這裡
     移轉期間才有的（資料源 2026-12-22 併進這張清單，見下面「資料源的管理」）
   - 驗證到：API 的測試（`test_site_admin.py`、`test_home.py`）、Chromium 的端到端測試（`test_home_viewer.py`、
@@ -2841,30 +2853,43 @@ Tableau 公布的 .twb 結構與公開報表）。解析後以圖片的路徑表
   - 驗證到：API 的測試（`test_published_datasources.py::test_owner_and_project_leaders_manage_datasources`）、
     Chromium 的端到端測試（`test_published_datasources_viewer.py` 的兩項）、在本機的示範站台上以資料源擁有者的
     身分實際開啟清單、選單、換擁有者的對話框與資料源頁；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
-- **資料源的萃取更新（擁有者自己排）**（2026-12-22）：依說明文件「Refresh Data on a Schedule」「Quick Start: Refresh
-  Extracts on a Schedule」「Manage Tasks」與「Permission Capabilities and Templates」（
+- **萃取更新（擁有者自己排、立即重新整理）**（2026-12-22 資料源的擁有者自己排；2026-12-23 報表的選單與立即重新
+  整理）：依說明文件「Refresh Data on a Schedule」「Quick Start: Refresh
+  Extracts on a Schedule」「Manage Tasks」「Permission Capabilities and Templates」與「Server Settings (General and
+  Customization)」（
   https://help.tableau.com/current/server/en-us/schedule_add.htm 、
   https://help.tableau.com/current/server/en-us/qs_refresh_extracts.htm 、
   https://help.tableau.com/current/server/en-us/task.htm 、
-  https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；對話框的樣子取自第一頁的畫面；
-  2026-12-22 讀的，**是目前版本的文件，不是 2021.2**；**沒有與 Tableau Server 並排比對**）。
+  https://help.tableau.com/current/server/en-us/permissions_capabilities.htm 、
+  https://help.tableau.com/current/server/en-us/maintenance_set.htm ；對話框的樣子取自第一頁的畫面；
+  2026-12-22、23 讀的，**是目前版本的文件，不是 2021.2**；**沒有與 Tableau Server 並排比對**）。
   - 文件寫明、照做的：發布的萃取型資料源與連到萃取的活頁簿可以排更新；排程由管理員在排程頁建立；在探索選「所有
-    資料源」、勾選資料源、「動作」選 Refresh Extracts，在對話框選排程、選完整或增量（完整是預設），按排程的按鈕；
-    排更新要管理員或資料擁有者的權限；管理員在工作頁可以換排程、立即執行、改優先順序與刪除
+    活頁簿」或「所有資料源」、勾選、「動作」選 Refresh Extracts，在對話框選排程、選完整或增量（完整是預設），按排程的
+    按鈕；排更新要管理員或資料擁有者的權限；管理員在工作頁可以換排程、立即執行、改優先順序與刪除。對話框上面有
+    兩個分頁（畫面上是 Refresh Now 與 Recommended，選排程的是後一個）；使用者可以不靠排程、手動更新萃取
+    （Refresh Extracts 的能力「讓使用者觸發萃取更新」；伺服器設定 Run Now 預設允許使用者手動執行萃取更新）
   - **推定的**：(1) **所在 Project 的負責人也可以排**——文件寫的是「管理員或資料擁有者」，這裡與資料源其他的管理
     動作相同（擁有者、Project 的負責人、站台管理員；負責人的站台角色要能發布）。(2) 擁有者能做的範圍——新增、
     改完整／增量、立即執行、繼續暫停的工作、移除自己資料源的工作；優先順序只有站台管理員能設定（文件寫的是管理員
-    在工作頁改；擁有者送優先順序時伺服器拒絕，報表的也一樣）。(3) 介面文字的中文（「重新整理萃取」「排程重新整理」）沒有對過 Tableau 的繁體
-    中文介面（Tableau 的繁體中文把 extract 叫「擷取」，這個平台一律叫「萃取」）
-  - 與 Tableau 不同的：Tableau 的對話框有「立即重新整理」（Refresh Now）的分頁，沒有排程也可以更新一次——這裡的
-    「立即執行」要先有排好的工作（在「萃取更新」分頁）；Tableau 可以一次選多個資料源或活頁簿一起排，這裡一次一個；
-    **報表的選單還沒有「重新整理萃取…」**（報表的萃取更新在報表頁的分頁）；Tableau 另有 Refresh Extracts 這個能力
-    （目前版本的文件；讓不是擁有者的人觸發更新），這裡沒有這個能力；排程的清單沒有搜尋；刪除資料源時它的萃取
+    在工作頁改；擁有者送優先順序時伺服器拒絕，報表的也一樣）。(3) 介面文字的中文（「重新整理萃取」「排程重新整理」
+    「立即重新整理」）沒有對過 Tableau 的繁體中文介面（Tableau 的繁體中文把 extract 叫「擷取」，這個平台一律叫
+    「萃取」）。(4) **「立即重新整理」分頁的內容**——文件的畫面只拍到選排程的那一個分頁，文字也沒有說明另一個；
+    這裡是更新方式的單選（完整、增量）與一個按鈕。(5) **對話框先開在哪一個分頁**——文件沒有寫，這裡照分頁的順序
+    先開「立即重新整理」。(6) 誰能立即重新整理——與排程相同的人（站台管理員、擁有者、Project 的負責人）。
+    (7) 同一項內容、同一種更新方式已經在排隊時不重複排；立即重新整理失敗時寄信給擁有者、不計連續失敗
+  - 與 Tableau 不同的：選排程的分頁 Tableau 叫 Recommended，這裡叫「排程」；Tableau 可以一次選多個資料源或
+    活頁簿一起排，這裡一次一個；Tableau 另有 Refresh Extracts 這個能力（讓不是擁有者的人觸發更新），這裡沒有；
+    Tableau 的管理員可以用伺服器設定 Run Now 關掉使用者的手動執行，這裡沒有這個設定；排程的清單沒有搜尋；
+    立即重新整理要排程器在執行才會更新（Tableau 是背景處理程式，一直在跑）；刪除資料源時它的萃取
     更新工作不會跟著刪除（工作會顯示找不到對象，或改成更新各報表裡併入的那一份；報表也是這樣）
-  - 驗證到：API 的測試（`test_published_datasources.py::test_owner_schedules_extract_refresh_of_own_datasource`）、
-    Chromium 的端到端測試（`test_published_datasources_viewer.py::test_owner_schedules_extract_refresh_of_datasource`）、
-    在本機的示範站台上以資料源擁有者的身分從選單排一個萃取更新並在分頁看到；排程器沒有啟動，**排的工作沒有實際
-    執行過**（執行本身是既有的功能，`test_published_datasources.py` 有測）；**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
+  - 驗證到：核心的測試（`kernel/tests/schedule/test_runner.py::test_refresh_once_without_a_schedule`）、API 的測試
+    （`test_published_datasources.py::test_owner_schedules_extract_refresh_of_own_datasource`、
+    `::test_owner_refreshes_datasource_extract_now`、`test_schedule_admin.py::test_refresh_now_without_a_schedule`）、
+    Chromium 的端到端測試（`test_published_datasources_viewer.py::test_owner_schedules_extract_refresh_of_datasource`、
+    `test_home_viewer.py::test_owner_manages_report_on_report_page`）、在本機的示範站台上以擁有者的身分從選單排
+    萃取更新與立即重新整理。測試裡的排程器執行了立即重新整理的要求（記下結果、通知、更新資料源的萃取時間），
+    但**萃取更新本身換成假的處理程式**；真的連來源資料庫更新是既有的功能（`test_runner.py::test_extract_job_refreshes_data`），
+    這一批沒有另外驗證；示範站台沒有來源資料庫。**桌面版的視窗裡沒有驗證，安裝檔沒有重建**
 - **報表的管理（誰能做什麼）**（2026-12-19）：依 Tableau 目前版本的文件（Permissions、Permission Capabilities，
   https://help.tableau.com/current/server/en-us/permissions.htm 、
   https://help.tableau.com/current/server/en-us/permissions_capabilities.htm ；2026-12-19 讀的是轉址後的目前版本，

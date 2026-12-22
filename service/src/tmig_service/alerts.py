@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from tmig.catalog import Catalog, Report
-from tmig.schedule.runner import Job, RunRecord, failure_text
+from tmig.schedule.runner import Job, RunRecord, failure_text, once_job
 from tmig_service.schedules import SUSPEND_AFTER, atomic_replace, file_lock
 from tmig_service.site import SiteStore
 
@@ -293,7 +293,10 @@ class AlertChecker:
         done = {r.job for r in records if r.kind == "extract" and r.status == "ok"}
         if not done:
             return set()
-        targets = [t.report for j in self.jobs() if j.id in done for t in j.targets]
+        planned = {j.id: j for j in self.jobs()}
+        # 立即重新整理（沒有排程的那一種）不在排程的工作裡：由 id 找對象
+        found = [planned.get(job_id) or once_job(job_id, self.catalog()) for job_id in sorted(done)]
+        targets = [t.report for j in found if j is not None for t in j.targets]
         names = {r.name for r in targets}
         sources = {
             r.url_name.casefold() for r in targets if r.name.startswith("pds:") and r.url_name

@@ -374,6 +374,14 @@ class FailurePolicy:
         failed = record.status == "failed"
         if kind == "extract" and not failed:
             self._refreshed(job, record)
+        if job.once:
+            # 立即重新整理：不在排程資料裡，沒有連續失敗可以記；失敗時照樣通知擁有者
+            if failed:
+                try:
+                    self.notify(job, record, 0, False)
+                except Exception as exc:  # 通知寄不出去不影響排程器
+                    print(f"無法寄出 {job.id} 失敗的通知：{exc}", file=sys.stderr)
+            return
         current = self._entry(self.schedules.data(), kind, item_id)
         if current is None or (not failed and current.consecutive_failures == 0):
             return
@@ -456,12 +464,9 @@ class FailurePolicy:
             subject = f"訂閱已暫停：{job.subscription.subject or job.label()}"
         if not recipients:
             return
-        lines = [
-            f"{job.label()}",
-            f"時間：{record.started}",
-            f"錯誤：{record.detail}",
-            f"連續失敗：{count} 次",
-        ]
+        lines = [f"{job.label()}", f"時間：{record.started}", f"錯誤：{record.detail}"]
+        if count:
+            lines.append(f"連續失敗：{count} 次")
         if suspended:
             lines.append(
                 f"已連續失敗 {count} 次，這個工作已暫停；排除問題後請站台管理員在「站台管理 → 工作」中繼續。"

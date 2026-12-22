@@ -371,7 +371,16 @@ def test_owner_manages_report_on_report_page(tmp_path: Path) -> None:
         items = page.get_by_role("menuitem")
         title.get_by_role("button", name="「North Weekly」的動作").click()
         expect(items).to_have_text(
-            ["下載", "版本紀錄…", "重新命名…", "移動…", "權限…", "變更擁有者…", "刪除…"]
+            [
+                "下載",
+                "版本紀錄…",
+                "重新命名…",
+                "移動…",
+                "權限…",
+                "變更擁有者…",
+                "重新整理萃取…",
+                "刪除…",
+            ]
         )
         # 版本紀錄
         items.filter(has_text="版本紀錄…").click()
@@ -386,7 +395,9 @@ def test_owner_manages_report_on_report_page(tmp_path: Path) -> None:
             page.select_option(".userbar select", "carol")
         page.goto(f"{url}/w/{report}/views")
         title.get_by_role("button", name="「North Weekly」的動作").click()
-        expect(items).to_have_text(["下載", "重新命名…", "權限…", "變更擁有者…", "刪除…"])
+        expect(items).to_have_text(
+            ["下載", "重新命名…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"]
+        )
 
         # 改名：報表頁、分頁標題與首頁跟著變
         items.filter(has_text="重新命名…").click()
@@ -433,6 +444,44 @@ def test_owner_manages_report_on_report_page(tmp_path: Path) -> None:
         rows.get_by_role("button", name="移除").click()
         page.get_by_role("dialog", name="移除萃取更新").get_by_role("button", name="移除").click()
         expect(rows).to_have_count(0)
+
+        # 立即重新整理（Tableau 對話框的 Refresh Now）：不必先排程。分頁上的按鈕與「…」選單的「重新整理萃取…」
+        # 開的是同一個對話框，兩個分頁，立即重新整理在前
+        extracts.get_by_role("button", name="立即重新整理…").click()
+        refreshing = page.get_by_role("dialog", name="重新整理萃取")
+        expect(refreshing.get_by_role("tab")).to_have_text(["立即重新整理", "排程"])
+        expect(refreshing.get_by_role("tab", name="立即重新整理")).to_have_attribute(
+            "aria-selected", "true"
+        )
+        expect(refreshing).to_contain_text("現在就更新報表「華北週報」的萃取一次，不必先排程")
+        expect(refreshing).to_contain_text("排程器沒有在執行")
+        expect(refreshing.get_by_role("radio", name="完整更新")).to_be_checked()
+        refreshing.get_by_role("button", name="立即重新整理").click()
+        expect(refreshing).to_have_count(0)
+        expect(extracts.get_by_role("status")).to_have_text(
+            "已排入「華北週報」的立即重新整理；排程器沒有在執行，要等站台管理員啟動之後才會更新"
+        )
+        expect(extracts.locator("[data-refresh=queued]")).to_have_text(
+            "立即重新整理排隊中（完整）。"
+        )
+        # 「…」選單：同一種更新方式已經在排隊，不重複排
+        menu.click()
+        items.filter(has_text="重新整理萃取…").click()
+        expect(refreshing).to_contain_text("已經在排隊中：完整更新")
+        refreshing.get_by_role("button", name="立即重新整理").click()
+        expect(notice).to_have_text("「華北週報」的立即重新整理已經在排隊中")
+        state = page.request.get(f"{url}/api/reports/{report}/extract-tasks").json()
+        assert state["refresh_now"] == {"queued": ["full"], "last_run": None}
+        # 另一個分頁選排程；排好之後「萃取更新」分頁跟著更新
+        menu.click()
+        items.filter(has_text="重新整理萃取…").click()
+        refreshing.get_by_role("tab", name="排程").click()
+        expect(refreshing).to_contain_text("選擇報表「華北週報」的萃取要依哪一個排程更新")
+        expect(refreshing.get_by_label("排程")).to_contain_text("每天早上")
+        refreshing.get_by_role("button", name="排程重新整理").click()
+        expect(notice).to_have_text("已排程「華北週報」的萃取更新：每天早上")
+        expect(rows).to_have_count(1)
+        expect(tabs.get_by_role("button", name="萃取更新")).to_have_text("萃取更新1")
 
         # 做不到的事：伺服器拒絕的原因顯示在對話框上面，對話框還開著
         assert page.request.patch(
@@ -528,7 +577,16 @@ def test_manage_content_on_explore(tmp_path: Path) -> None:
         assert weekly.locator("td").nth(3).get_attribute("class") == "row-actions"
         weekly.get_by_role("button", name="「North Weekly」的動作").click()
         expect(items).to_have_text(
-            ["下載", "版本紀錄…", "重新命名…", "移動…", "權限…", "變更擁有者…", "刪除…"]
+            [
+                "下載",
+                "版本紀錄…",
+                "重新命名…",
+                "移動…",
+                "權限…",
+                "變更擁有者…",
+                "重新整理萃取…",
+                "刪除…",
+            ]
         )
         page.keyboard.press("Escape")
         expect(page.get_by_role("menu")).to_have_count(0)
@@ -546,10 +604,11 @@ def test_manage_content_on_explore(tmp_path: Path) -> None:
         page.get_by_label("選取 Finance Monthly").check()
         expect(page.locator(".selection-count")).to_have_text("已選取 2 個項目")
         expect(table.locator("tr.selected")).to_have_count(2)
-        # 「動作」：沒有重新命名；權限一次只能設定一個
+        # 「動作」：沒有重新命名；權限與萃取更新一次只能設定一個
         actions.click()
-        expect(items).to_have_text(["移動…", "權限…", "變更擁有者…", "刪除…"])
+        expect(items).to_have_text(["移動…", "權限…", "變更擁有者…", "重新整理萃取…", "刪除…"])
         expect(items.filter(has_text="權限…")).to_be_disabled()
+        expect(items.filter(has_text="重新整理萃取…")).to_be_disabled()
         # 一次把兩份報表移到 Sales
         items.filter(has_text="移動…").click()
         move = page.get_by_role("dialog", name="移動選取的 2 個項目")

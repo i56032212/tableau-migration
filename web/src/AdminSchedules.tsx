@@ -1382,8 +1382,15 @@ export function JobsTab({ data, job, setJob }: { data: ScheduleOverview; job: st
   ]);
   const kindOf = (id: string) => id.split(":", 1)[0];
   const kindName = (id: string) => JOB_KINDS.find(([key]) => key === kindOf(id))?.[1] ?? "工作";
+  /** 立即重新整理（沒有排程、只執行一次的萃取更新）：id 是 extract:now:<更新方式>:<報表或 pds:資料源>。 */
+  const once = (id: string) => {
+    const found = /^extract:now:(full|incremental):(.+)$/.exec(id);
+    if (!found) return null;
+    const name = data.reports.find((r) => r.id === found[2])?.name ?? found[2];
+    return `萃取更新：${name}（立即重新整理，${found[1] === "incremental" ? "增量" : "完整"}）`;
+  };
   /** 清單上的名稱；工作已經刪除時只知道類型。 */
-  const label = (id: string) => labels.get(id) ?? `${kindName(id)}（已經刪除）`;
+  const label = (id: string) => labels.get(id) ?? once(id) ?? `${kindName(id)}（已經刪除）`;
   /** 名稱去掉前面的類型（類型另外有一欄）。 */
   const subject = (id: string) => label(id).replace(/^(萃取更新：|訂閱|資料警示)/, "");
   const listed = (runs ?? []).filter(

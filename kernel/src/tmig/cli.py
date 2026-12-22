@@ -669,7 +669,14 @@ def _scheduler(args: argparse.Namespace):
     import datetime as dt
 
     from tmig.schedule.model import DEFAULT_WORKERS, MAX_WORKERS
-    from tmig.schedule.runner import Handler, JobKind, Scheduler, extract_handler, utc_now
+    from tmig.schedule.runner import (
+        Handler,
+        JobKind,
+        Scheduler,
+        extract_handler,
+        once_job,
+        utc_now,
+    )
 
     store_mode = getattr(args, "store", None) is not None
     timezone: str = "UTC"
@@ -727,6 +734,8 @@ def _scheduler(args: argparse.Namespace):
             after_tick=alerts,
             extras={"alert": alerts.run_request},
             workers=lambda: override or store_schedules.data().workers,
+            # 立即重新整理（沒有排程、只執行一次的萃取更新）：對象從報表庫找
+            once=lambda job_id: once_job(job_id, store_jobs.catalog()),
         )
         return planned, scheduler, cleanup
     state_dir = args.state_dir or args.schedules.parent / "schedule-state"

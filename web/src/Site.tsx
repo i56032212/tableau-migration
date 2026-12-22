@@ -818,7 +818,7 @@ export function ReportPage({ workbook, me }: { workbook: string; me: Me }) {
       else setRevision((n) => n + 1);
     },
   });
-  const extract = useExtracts({ kind: "report", id: workbook, enabled: manageable });
+  const extract = useExtracts({ kind: "report", id: workbook, enabled: manageable, revision, name: report?.name });
   usePageTitle(report?.name);
   if (error)
     return (

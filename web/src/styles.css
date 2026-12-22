@@ -608,6 +608,12 @@ textarea.formula { width: 100%; font-family: ui-monospace, "Cascadia Mono", Menl
 .admin .tabs .tab-count { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--muted); }
 /* 底線樣式的分頁（Tableau Server 內容頁的分頁） */
 .tabs.underline { gap: 20px; border-bottom: 1px solid var(--tb-rule); }
+/* 「重新整理萃取」對話框上面的兩個分頁（Tableau：Refresh Now 與選排程），各占一半 */
+.dialog-tabs { display: flex; margin: -4px 0 12px; border-bottom: 1px solid var(--tb-rule, var(--line)); }
+.dialog-tabs button { flex: 1; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 8px 4px; font: inherit; font-size: 14px; color: var(--ink); cursor: pointer; }
+.dialog-tabs button:hover { border-bottom-color: #c9c9c9; }
+.dialog-tabs button.active { border-bottom-color: var(--tb-navy, #1f3b57); font-weight: 600; }
+.refresh-now-status span[data-refresh] + span[data-refresh] { margin-left: 12px; }
 .admin .tabs.underline button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 6px 2px; font-size: 14px; color: var(--ink); }
 .admin .tabs.underline button:hover { border-bottom-color: #c9c9c9; }
 .admin .tabs.underline button.active { border-bottom-color: var(--tb-navy); font-weight: 600; }

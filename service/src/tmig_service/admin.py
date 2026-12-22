@@ -60,9 +60,9 @@ from tmig_service.site import (
 from tmig_service.store import ReportRecord, ReportStore
 
 NAME_LIMIT = 255
-ACTIONS = ("rename", "move", "owner", "permissions", "delete")
-"""報表的管理動作（報表頁與探索清單的動作選單）。"""
-PROJECT_ACTIONS = (*ACTIONS, "create")
+ACTIONS = ("rename", "move", "owner", "permissions", "extract", "delete")
+"""報表的管理動作（報表頁與探索清單的動作選單）；extract 是排萃取更新與立即重新整理（「重新整理萃取…」）。"""
+PROJECT_ACTIONS = ("rename", "move", "owner", "permissions", "delete", "create")
 """Project 的管理動作；create 是在裡面新增 Project。"""
 CAPABILITY = re.compile(r"^[A-Za-z]{1,64}$")
 _EMAIL_PART = r"[^@\s<>()\[\],;:\\\"]+"
@@ -185,9 +185,11 @@ def admin_router(
     rights: Rights,
     current_user: Callable[[Request], Identity | None],
     datasources: DatasourceStore | None = None,
+    has_extract: Callable[[str], bool] | None = None,
 ) -> APIRouter:
     """datasources：伺服器上的 Published Data Source（擁有內容的使用者、裡面還有內容的 Project 不能刪除，
-    刪除或改名的對象也要從資料源的權限規則拿掉）。"""
+    刪除或改名的對象也要從資料源的權限規則拿掉）；has_extract：報表有沒有萃取型的資料源（有才有選單的
+    「重新整理萃取…」；沒有給時都沒有）。"""
     router = APIRouter()
 
     def sources() -> list[DatasourceRecord]:
@@ -897,11 +899,14 @@ def admin_router(
 
     def actions(user: Identity, record: ReportRecord, movable: bool) -> dict[str, bool]:
         """登入者對一份報表能做的事（movable：有可以移去的 Project）。"""
+        managing = manages(user, record)
         return {
-            "rename": manages(user, record),
+            "rename": managing,
             "move": movable,
-            "owner": manages(user, record),
+            "owner": managing,
             "permissions": may(user, record, "ChangePermissions"),
+            # 排萃取更新與立即重新整理（schedule_api 的 owns 是同一批人）：報表要有萃取型的資料源
+            "extract": managing and has_extract is not None and has_extract(record.id),
             "delete": may(user, record, "Delete"),
         }
 

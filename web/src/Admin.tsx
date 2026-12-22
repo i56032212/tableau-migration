@@ -226,6 +226,7 @@ const ACTION_NAMES: Record<string, string> = {
   "task.update": "修改萃取更新",
   "task.delete": "刪除萃取更新",
   "task.run": "立即執行",
+  "extract.refresh": "立即重新整理萃取",
   "schedule.run": "立即執行排程上的工作",
   "task.result": "萃取更新的結果",
   "alert.create": "建立資料警示",

@@ -36,7 +36,7 @@ import type { Me, ReportDetail } from "./types";
 
 /** 每一類內容都有的管理動作（一個對話框可以對多個項目做）。 */
 type CommonAction = "rename" | "move" | "permissions" | "owner" | "delete";
-/** extract：替萃取型的資料源排萃取更新（伺服器只在資料源的 can 裡給） */
+/** extract：替有萃取的報表、萃取型的資料源排萃取更新或立即重新整理（Project 沒有） */
 export type Action = CommonAction | "extract";
 export type Can = Record<CommonAction, boolean> & { extract?: boolean };
 
@@ -219,13 +219,18 @@ export function useContentManage({
   }, [signedIn, datasources]);
 
   /** 執行一個修改：不論成功或失敗都重新讀取（一次改多個時前面幾個可能已經改了），失敗的原因留在畫面上。 */
-  const run = async (work: () => Promise<unknown>, done: string, change: Omit<Change, "ok">): Promise<boolean> => {
+  const run = async (
+    work: () => Promise<unknown>,
+    /** 完成的訊息；是函式時由 work 的結果決定 */
+    done: string | (() => string),
+    change: Omit<Change, "ok">,
+  ): Promise<boolean> => {
     setError(null);
     setNotice(null);
     let ok = true;
     try {
       await work();
-      setNotice(done);
+      setNotice(typeof done === "string" ? done : done());
     } catch (e) {
       setError((e as Error).message);
       ok = false;
@@ -278,10 +283,11 @@ export function useContentManage({
   };
   const bulkItems = (targets: Target[]): MenuItem[] =>
     // Tableau 選取多個時的「動作」沒有重新命名；權限與萃取更新一次只能設定一個。「重新整理萃取…」只有選的都是
-    // 資料源時才列出來（報表的萃取更新在報表頁的分頁）
+    // 報表或資料源時才列出來（Project 沒有萃取）
     ACTIONS.filter(
       ([action]) =>
-        action !== "rename" && (action !== "extract" || targets.every((target) => target.kind === "datasource")),
+        action !== "rename" &&
+        (action !== "extract" || targets.every((target) => target.kind === "report" || target.kind === "datasource")),
     ).map(([action, label]) => {
       const one = targets.length !== 1 ? ONE_AT_A_TIME[action] : undefined;
       const allowed = targets.every((target) => can(target)?.[action]);
@@ -336,12 +342,19 @@ export function useContentManage({
     else if (target)
       shown = (
         <ScheduleExtractDialog
-          content={{ kind: "datasource", id: target.id }}
+          content={{ kind: target.kind === "datasource" ? "datasource" : "report", id: target.id }}
           name={target.name}
           onClose={close}
-          onSubmit={(work, schedule) =>
-            run(work, `已排程「${target.name}」的萃取更新：${schedule}`, { action, targets })
-          }
+          onSubmit={(work) => {
+            let done = "";
+            return run(
+              async () => {
+                done = await work();
+              },
+              () => done,
+              { action, targets },
+            );
+          }}
         />
       );
   } else if (dialog?.kind === "new-project") {
