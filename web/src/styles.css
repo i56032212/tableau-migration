@@ -614,6 +614,27 @@ textarea.formula { width: 100%; font-family: ui-monospace, "Cascadia Mono", Menl
 .dialog-tabs button:hover { border-bottom-color: #c9c9c9; }
 .dialog-tabs button.active { border-bottom-color: var(--tb-navy, #1f3b57); font-weight: 600; }
 .refresh-now-status span[data-refresh] + span[data-refresh] { margin-left: 12px; }
+/* 下載 PDF 的對話框：包含、縮放、紙張大小、方向各一列；選特定工作表時下面是勾選的清單 */
+.pdf-download { min-width: 320px; }
+.pdf-download .admin-field select { max-width: 100%; }
+.pdf-sheets { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; margin: 0 0 10px; padding: 6px 10px; border: 1px solid #c9c9c9; }
+.pdf-sheets legend { font-size: 13px; color: var(--muted); }
+.pdf-sheets legend button { margin-left: 10px; }
+/* 從檔案匯入使用者：虛線框裡是選的檔案與「選擇檔案」；匯入之後是結果 */
+.import-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-height: 120px; margin: 8px 0 12px; padding: 16px; border: 1px dashed #b5b5b5; border-radius: 2px; }
+.import-drop.over { border-color: var(--tb-navy); background: #f2f6fa; }
+.import-file { font-size: 13px; color: var(--ink); word-break: break-all; text-align: center; }
+.import-format { margin: 0 0 4px; font-size: 13px; color: var(--muted); }
+.import-format summary { cursor: pointer; color: var(--link, #1f6fb2); }
+.import-format ol { margin: 4px 0; padding-left: 22px; }
+.import-format p { margin: 6px 0; }
+.import-result { font-size: 13px; line-height: 1.6; margin-bottom: 8px; }
+.import-result strong { display: block; font-size: 14px; }
+.import-details { min-height: 96px; max-height: 320px; overflow: auto; padding: 8px 10px; border: 1px solid #c9c9c9; font-size: 13px; }
+.import-details p { display: grid; grid-template-columns: minmax(180px, 2fr) 3fr; gap: 12px; margin: 0 0 10px; }
+.import-details p.hint { display: block; }
+.import-details ul { margin: -6px 0 10px; padding-left: 20px; }
+.import-details li { margin-bottom: 2px; }
 .admin .tabs.underline button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 6px 2px; font-size: 14px; color: var(--ink); }
 .admin .tabs.underline button:hover { border-bottom-color: #c9c9c9; }
 .admin .tabs.underline button.active { border-bottom-color: var(--tb-navy); font-weight: 600; }

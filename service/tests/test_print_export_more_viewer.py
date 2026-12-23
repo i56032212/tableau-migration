@@ -127,12 +127,12 @@ def open_view(page: Any, url: str, kind: str, view: str, sheet: str) -> None:
 
 
 def print_with(page: Any, **options: Any) -> None:
-    """匯出＞PDF（列印）：頁面設定填好之後按「列印」（瀏覽器的列印對話框換成記下有沒有呼叫）。"""
+    """匯出＞列印：頁面設定填好之後按「列印」（瀏覽器的列印對話框換成記下有沒有呼叫）。"""
     # 運算式的結果是函式時 Playwright 會呼叫它：包成一個函式，換掉之後不會先被呼叫一次
     page.evaluate(
         "() => { window.__printed = false; window.print = () => { window.__printed = true; }; }"
     )
-    page.get_by_label("匯出").select_option("pdf")
+    page.get_by_label("匯出").select_option("print")
     setup = page.locator(".page-setup")
     setup.get_by_label("紙張").select_option("A4")
     setup.get_by_label("方向").select_option(options.get("orientation", "portrait"))

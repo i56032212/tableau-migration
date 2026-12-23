@@ -75,6 +75,7 @@ import { StoryView } from "./Story";
 import type { CaseInfo, DatasourceSummary, IR, Me, RenderResponse, TableauView, WorkbookSummary } from "./types";
 import { PageControl, pagesOf } from "./PageControl";
 import { PageSetupDialog, type PagesPrinting } from "./PageSetup";
+import { PdfDialog } from "./PdfDownload";
 import { SheetControls } from "./SheetControls";
 import { WorksheetView } from "./WorksheetView";
 
@@ -521,7 +522,7 @@ function WorkbookPage({
   /** 單獨檢視的工作表最近一次查詢的回應（工作表旁的篩選卡顯示相對日期實際的範圍） */
   const [sheetRender, setSheetRender] = useState<RenderResponse | null>(null);
   const [access, setAccess] = useState<ViewerAccess | null>(null);
-  const [dialog, setDialog] = useState<"crosstab" | "data" | "print" | null>(null);
+  const [dialog, setDialog] = useState<"crosstab" | "data" | "print" | "pdf" | null>(null);
   const [customName, setCustomName] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // 手機大小的畫面：工具列收成一列（回報表清單、切換檢視、「更多」），其餘的工具按「更多」才展開；
@@ -665,6 +666,11 @@ function WorkbookPage({
       setHistory({ past: [], future: [] });
       setCustomName(null);
     };
+    // 伺服器產生 PDF 時（tmig_service.pdf_export）以這個狀態開啟：下載的人當時畫面上的篩選、參數與選取
+    if (window.tmigViewState) {
+      start(restoredState(ir, window.tmigViewState), base, null);
+      return;
+    }
     if (!urlQuery && !shareId) {
       start(base, base, null);
       return;
@@ -805,6 +811,8 @@ function WorkbookPage({
   const editingStory = route.page === "edit-story" && me.mode === "desktop" ? route.story : null;
   const editingDatasource = route.page === "edit-datasource" && me.mode === "desktop" ? route.datasource : null;
   const story = route.page === "story" ? stories.find((s) => s.id === route.story) : undefined;
+  // 「下載 PDF」直接下載：伺服器可以產生 PDF，而且看的是 dashboard 或工作表（Story 與桌面版走列印）
+  const directPdf = access?.export_pdf === true && !story && Boolean(dashboard || worksheet);
   const datasource = route.page === "datasource" ? datasources.find((d) => d.id === route.datasource) : undefined;
   const base = window.location.pathname;
   // 報表本身：開啟第一個 dashboard，沒有時開啟第一個 Story 或工作表
@@ -1056,6 +1064,11 @@ function WorkbookPage({
                 return;
               }
               if (kind === "pdf") {
+                // 下載 PDF：選範圍、縮放、紙張與方向，伺服器產生之後直接下載
+                setDialog("pdf");
+                return;
+              }
+              if (kind === "print") {
                 // 頁面設定（紙張、方向、縮放、顯示的項目）之後再列印
                 setDialog("print");
                 return;
@@ -1074,8 +1087,10 @@ function WorkbookPage({
             {access?.export_image !== false && <option value="image">圖片（PNG）</option>}
             {access?.export_data !== false && (dashboard || worksheet) && <option value="data">資料…</option>}
             {access?.export_data !== false && (dashboard || worksheet) && <option value="crosstab">交叉資料表…</option>}
-            {access?.export_image !== false && <option value="pdf">PDF（列印）</option>}
+            {directPdf && <option value="pdf">PDF…</option>}
             {access?.export_image !== false && <option value="powerpoint">PowerPoint</option>}
+            {/* 伺服器不能直接產生 PDF 時（桌面版、Story）PDF 就是列印另存 */}
+            {access?.export_image !== false && <option value="print">{directPdf ? "列印…" : "PDF（列印）"}</option>}
           </select>
         )}
         {access?.store && viewId && known && (
@@ -1085,7 +1100,7 @@ function WorkbookPage({
             view={viewId}
             state={view}
             // 網址指定了篩選或分享的狀態時，開啟的就是它：不換成我的預設檢視
-            applyDefault={!urlQuery && !shareId}
+            applyDefault={!urlQuery && !shareId && !window.tmigViewState}
             onApply={(state, name) => {
               changeView(state ? restoredState(ir, state as unknown as Record<string, unknown>) : originalView);
               setCustomName(name);
@@ -1155,6 +1170,21 @@ function WorkbookPage({
           pages={pagesPrinting}
         />
       )}
+      {dialog === "pdf" && (dashboard || worksheet) && (
+        <PdfDialog
+          workbook={workbook}
+          ir={ir}
+          current={
+            dashboard
+              ? { kind: "dashboard", id: dashboard.id, name: dashboard.name }
+              : { kind: "worksheet", id: worksheet!.id, name: worksheet!.name }
+          }
+          sheets={dashboard ? viewSheets(ir, dashboard.id, null) : []}
+          view={view}
+          onClose={() => setDialog(null)}
+          onDone={(name) => toast(`已下載：${name}`)}
+        />
+      )}
       {dialog === "crosstab" && (dashboard || worksheet) && (
         <CrosstabDialog
           workbook={workbook}
@@ -1201,6 +1231,7 @@ function WorkbookPage({
           onView={changeView}
           onNavigate={onNavigate}
           cases={cases}
+          exportPdf={access?.export_pdf === true}
         />
       )}
       {editing && (

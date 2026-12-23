@@ -443,7 +443,8 @@ def create_app(
     usage_dir：使用紀錄的目錄；省略時依環境變數 TMIG_USAGE_DIR，都沒有時不記錄。
     routers：額外的 API（例如桌面版的開啟與儲存），排在檢視器的頁面之前。
     store：報表庫（發布、版本與桌面版登入）；沒有時不提供這些 API（例如桌面版的本機引擎）。"""
-    workspace = Workspace(fixtures or REPO_ROOT / "fixtures", store)
+    fixtures_dir = fixtures or REPO_ROOT / "fixtures"
+    workspace = Workspace(fixtures_dir, store)
     usage_path = usage_dir or (
         Path(os.environ["TMIG_USAGE_DIR"]) if os.environ.get("TMIG_USAGE_DIR") else None
     )
@@ -549,16 +550,40 @@ def create_app(
             dynamic_cache[key] = (now, resolved)
         return resolved
 
+    # 檢視器的「下載＞PDF」：伺服器以 Chromium 把檢視印成 PDF（tmig_service.pdf_export；第一次下載時才啟動）
+    from tmig_service.pdf_export import ViewPrinter, can_print, pdf_router
+
+    def make_renderer() -> Any:
+        from tmig_service.subscriptions import Renderer
+
+        return Renderer(fixtures_dir, authenticator.settings, dist, store, any_user=True)
+
+    printer = (
+        ViewPrinter(make_renderer)
+        if can_print(authenticator.mode) and (dist / "index.html").is_file()
+        else None
+    )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
+        if printer is not None:
+            printer.close()
         data.close()
 
     app = FastAPI(title="Tableau 移轉查詢服務", version="0.1.0", lifespan=lifespan)
     app.state.authenticator = authenticator
     app.state.workspace = workspace
     app.state.runtime = data
+    app.state.printer = printer
     app.include_router(auth_router(authenticator))
+    if printer is not None:
+
+        def pdf_granted(wb: str, user: Identity | None) -> tuple[IR, Grant, str]:
+            loaded, grant = granted(wb, user)
+            return loaded.ir, grant, loaded.name
+
+        app.include_router(pdf_router(printer, authenticator, pdf_granted))
     for router in routers:
         app.include_router(router)
     if store is not None:
@@ -1445,10 +1470,12 @@ def create_app(
 
     @app.get("/api/workbooks/{wb}/access")
     def workbook_access(wb: str, user: User) -> dict[str, bool]:
-        """檢視器上依權限顯示的功能：下載圖片／PDF、資料與交叉資料表、完整資料、報表、自訂檢視與留言。"""
+        """檢視器上依權限顯示的功能：下載圖片／PDF、資料與交叉資料表、完整資料、報表、自訂檢視與留言。
+        export_pdf：伺服器可以直接產生 PDF（桌面版的本機引擎不行，PDF 走列印）。"""
         _, grant = granted(wb, user)
         return {
             "export_image": grant.can("ExportImage"),
+            "export_pdf": printer is not None and grant.can("ExportImage"),
             "export_data": grant.can("ExportData"),
             "underlying_data": grant.can("ViewUnderlyingData"),
             "download_workbook": grant.can("ExportXml"),

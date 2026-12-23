@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import secrets
 import smtplib
@@ -48,7 +49,13 @@ from urllib.parse import quote
 from tmig.catalog import Report
 from tmig.data.sources import ENV_REF
 from tmig.schedule.runner import Job
-from tmig_service.auth import SESSION_COOKIE, Authenticator, AuthError, AuthSettings
+from tmig_service.auth import (
+    SESSION_COOKIE,
+    Authenticator,
+    AuthError,
+    AuthSettings,
+    SessionUser,
+)
 from tmig_service.paths import default_web_dist
 from tmig_service.site import SiteStore
 from tmig_service.store import ReportStore
@@ -224,7 +231,11 @@ class Renderer:
     可以同時從多個執行緒呼叫 render（排程器同時執行多個訂閱）：每個呼叫用一個空著的 Chromium，
     沒有空著的時候再啟動一個（數量不超過同時執行的工作數）。
 
-    store：報表庫（發布的報表也能訂閱；使用者目錄與權限以站台資料為準，修改後立即生效）。"""
+    store：報表庫（發布的報表也能訂閱；使用者目錄與權限以站台資料為準，修改後立即生效）。
+
+    檢視器的「下載＞PDF」（tmig_service.pdf_export）也用它，以登入者的身分產生檔案：登入者不一定在使用者
+    目錄裡（any_user：照查詢服務的設定，群組取自工作階段），查詢服務不驗證身分時這裡也不驗證（auth 的模式是
+    none）。"""
 
     def __init__(
         self,
@@ -232,18 +243,22 @@ class Renderer:
         auth: AuthSettings,
         web_dist: Path | None = None,
         store: ReportStore | None = None,
+        *,
+        any_user: bool = False,
     ) -> None:
         site = SiteStore(store.root) if store is not None else None
-        if auth.directory is None and not (site is not None and site.exists()):
+        known = auth.directory is not None or (site is not None and site.exists())
+        if not any_user and not known:
             raise AuthError("訂閱需要使用者目錄（以訂閱者的身分查詢）")
         self.fixtures = fixtures
         self.web_dist = web_dist
         self.store = store
         settings = AuthSettings(
-            mode="internal",
+            mode="none" if any_user and auth.mode == "none" else "internal",
             directory=auth.directory,
-            require_directory=True,
+            require_directory=auth.require_directory if any_user else True,
             strip_domain=auth.strip_domain,
+            default_domain=auth.default_domain,
             permissions=auth.permissions,
             session_secret=secrets.token_bytes(32),
         )
@@ -293,14 +308,19 @@ class Renderer:
 
     def render(
         self,
-        user: str,
+        user: str | SessionUser | None,
         views: list[tuple[str, str]],
         *,
         png: bool = True,
         pdf: bool = False,
         paper: str | None = None,
         landscape: bool = False,
+        state: dict[str, Any] | None = None,
+        setup: Callable[[str], dict[str, Any]] | None = None,
     ) -> list[Rendered]:
+        """user：以誰的身分開啟（登入的帳號；SessionUser 另外帶群組與名稱；None 是不驗證身分的查詢服務）。
+        state：檢視器的狀態（篩選、參數、選取…；與分享連結記下的相同），開啟時就套用，沒有時是報表原本的。
+        setup：PDF 的頁面設定（view 的路徑 → 蓋過預設的項目，例如縮放）；沒有時縮放到一頁之內。"""
         self._start()
         with self._lock:
             browser = self._idle.pop() if self._idle else None
@@ -310,7 +330,9 @@ class Renderer:
         healthy = False
         try:
             result = browser.call(
-                lambda chromium: self._render(chromium, user, views, png, pdf, paper, landscape)
+                lambda chromium: self._render(
+                    chromium, user, views, png, pdf, paper, landscape, state, setup
+                )
             )
             healthy = True
             return result
@@ -330,27 +352,36 @@ class Renderer:
     def _render(
         self,
         chromium: Any,
-        user: str,
+        user: str | SessionUser | None,
         views: list[tuple[str, str]],
         png: bool,
         pdf: bool,
         paper: str | None,
         landscape: bool,
+        state: dict[str, Any] | None = None,
+        setup: Callable[[str], dict[str, Any]] | None = None,
     ) -> list[Rendered]:
         context = chromium.new_context(viewport=VIEWPORT, device_scale_factor=1)
         try:
-            context.add_cookies(
-                [
-                    {
-                        "name": SESSION_COOKIE,
-                        "value": self.authenticator.session_token(user, 900),
-                        "url": self.base_url,
-                    }
-                ]
-            )
+            if user is not None:
+                context.add_cookies(
+                    [
+                        {
+                            "name": SESSION_COOKIE,
+                            "value": self.authenticator.session_token(user, 900),
+                            "url": self.base_url,
+                        }
+                    ]
+                )
+            if state is not None:
+                # 檢視器開啟時拿這個狀態當起始的狀態（web/src/App.tsx），不套用登入者的預設自訂檢視
+                context.add_init_script(
+                    f"window.tmigViewState = {json.dumps(state, ensure_ascii=True)};"
+                )
             page = context.new_page()
             return [
-                self._view(page, name, path, png, pdf, paper, landscape) for name, path in views
+                self._view(page, name, path, png, pdf, paper, landscape, setup)
+                for name, path in views
             ]
         finally:
             context.close()
@@ -364,6 +395,7 @@ class Renderer:
         pdf: bool,
         paper: str | None,
         landscape: bool,
+        setup: Callable[[str], dict[str, Any]] | None = None,
     ) -> Rendered:
         result = Rendered(name=name, path=path)
 
@@ -381,7 +413,7 @@ class Renderer:
             # 擷取的是檢視本身：檢視器的介面（每張工作表的列數、「資料」切換、切入的連結）不畫
             # （web/src/styles.css 的 .capture；它們不占版面，圖表的大小不受影響）
             page.evaluate("document.documentElement.classList.add('capture')")
-            page.wait_for_selector(".dashboard, .single-sheet, main.error", timeout=60_000)
+            page.wait_for_selector(".dashboard, .single-sheet, .story, main.error", timeout=60_000)
             if page.locator("main.error").count():
                 raise SubscriptionError(
                     f"無法開啟 view「{name}」：{page.locator('main.error').inner_text()}"
@@ -402,6 +434,7 @@ class Renderer:
                         "orientation": "landscape" if landscape else "portrait",
                         "margin": PDF_MARGIN,
                         "scaling": "page",
+                        **(setup(path) if setup is not None else {}),
                     },
                 )
                 if scale is None:

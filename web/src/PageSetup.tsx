@@ -222,6 +222,11 @@ declare global {
      * 比紙寬的 dashboard 右邊會被裁掉。
      */
     tmigPageSetup?: (setup: Partial<PageSetup>) => number;
+    /**
+     * 伺服器產生 PDF 時（tmig_service.pdf_export）在頁面載入之前放進來的檢視狀態：檢視器以它當起始的狀態
+     * （下載的人畫面上的篩選、參數與選取），不套用登入者預設的自訂檢視。
+     */
+    tmigViewState?: Record<string, unknown>;
   }
 }
 

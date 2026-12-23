@@ -226,6 +226,19 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   照樣通知擁有者，成功之後資料警示照樣檢查）。「立即重新整理」分頁的內容、預設開在哪個分頁、誰能做是**推定的**；
   沒有 Refresh Extracts 的能力與關掉手動執行的設定（Tableau 的 Run Now）、一次只能一個。只在瀏覽器（Chromium）裡
   看過；測試裡的排程器執行過立即重新整理的要求，但萃取更新本身是假的處理程式。
+  匯入使用者與 PDF 直接下載（2026-12-23，H3、C9、B20；依說明文件「Import Users」「CSV Import File Guidelines」
+  「Export Views from Tableau」與「Create a Dashboard」的下載物件，匯入的選單與對話框先看了「Import Users」的畫面）：
+  站台管理＞使用者的「新增使用者」改成選單（建立新使用者、從檔案匯入使用者），匯入 Tableau Server 格式的 CSV
+  （`tmig.access.user_import`、`POST /api/admin/users/import`，`web/src/Admin.tsx` 的 `ImportUsersDialog`）：有問題的行
+  略過、結果列出建立／更新／沒有變更與略過的原因；**密碼那一欄不使用、不儲存、不寫進記錄**（平台沒有本機密碼）。
+  檢視器的「匯出＞PDF…」開「下載 PDF」對話框（包含、縮放、紙張大小、方向；`web/src/PdfDownload.tsx`），伺服器沿用
+  訂閱的 `Renderer`（查詢服務的行程裡第一次用到才啟動內部服務與 Chromium）以登入者的身分、帶著畫面上的檢視狀態
+  （頁面載入前放進 `window.tmigViewState`）印成 PDF 直接下載（`tmig_service.pdf_export`、
+  `POST /api/workbooks/{報表}/pdf`，`/access` 的 `export_pdf`）；多個 view 接成一份，dashboard 的「匯出 PDF」按鈕
+  也直接下載。原本的頁面設定加列印還在，選單上叫「列印…」（選項的值 `print`；沒有 `export_pdf` 時——桌面版、
+  伺服器沒有 Playwright——叫「PDF（列印）」），Story 的 PDF 仍然走列印。新使用者沒有寫角色時是未授權、System 當成
+  站台管理員、標題列會略過，PDF 對話框的選項、預設與按鈕是**推定的**（文件沒有列）；沒有與 AD 同步。只在瀏覽器
+  （Chromium）裡看過、只看過 Windows 上 Chromium 產生的 PDF，伺服器版的安裝檔沒有重建。
   報表的網址代號（2026-12-21 使用者決定）：只留名稱裡的英數字（`tmig_service.store.new_id`、`url_name`；「Superstore 銷售」
   是 `/w/superstore`，一個英數字都沒有的名稱是 `report`、`report_2`…），只影響之後發布的，已經發布的不變。
   完整測試（都在這台 Windows 上、沒有資料庫引擎，略過的 145 項是需要引擎或認證管理員的）：6f7b4fc 3042 項通過、
@@ -239,7 +252,7 @@ uv run python deploy/windows/build.py           # 伺服器版的 Windows 離線
   提示多了「資料源」，`test_viewer_tools` 還在等舊的文字——fa88ff2 改測試）、b6f0656（資料源的萃取更新，2026-12-22）
   3240 項通過、fd8d26f（報表的選單與立即重新整理，2026-12-23）3243 項通過；
   7266c18、a7e28d1、25d74d4 沒有單獨跑，由後面的 commit 一起測。**這幾批都還沒在有引擎的 Linux 環境跑過，也沒有與 Tableau Server 並排比對**。
-  還沒做的（依第十四節）：PDF 直接下載（C9、B20）、匯入使用者（H3）、
+  還沒做的（依第十四節）：與 AD 同步（H3 還差的）、
   內嵌與 API、維運；依檢視者身分連資料庫與 Web 編輯要使用者先決定。
   每修一批要同步更新 `docs/server-coverage.md` 的那幾列與開頭的統計
 - **GitHub 上的 repo 是公開的**（2026-10-26 建立時就是公開，與上面安全規則的「維持 private」不同）。2026-11-25 告知

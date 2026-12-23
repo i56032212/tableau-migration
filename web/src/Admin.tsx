@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
-import { request } from "./api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { errorText, request } from "./api";
 import {
   Badge,
   FilterButton,
   FilterLayout,
   forEach,
   type IconName,
+  MenuButton,
   NameCell,
   RowActions,
   SelectAll,
@@ -103,6 +104,25 @@ interface Change {
   action: string;
   target: string;
   fields?: string[];
+  /** 匯入使用者（user.import）：各類的數量 */
+  created?: number;
+  updated?: number;
+  unchanged?: number;
+  skipped?: number;
+}
+
+/** 匯入使用者的結果：每一行不是建立、更新、沒有變更，就是略過（原因在 problems）。 */
+interface ImportResult {
+  processed: number;
+  skipped: number;
+  created: string[];
+  updated: string[];
+  unchanged: string[];
+  problems: { line: number; name: string; reason: string }[];
+  /** 第一行是標題列，已經略過 */
+  header: boolean;
+  /** 填了密碼的行數（密碼那一欄沒有用到） */
+  passwords: number;
 }
 
 /** 有效權限：一位使用者對一份報表每一項能力的結果與原因。 */
@@ -143,6 +163,13 @@ export const adminApi = {
     }),
   createUser: (body: Record<string, unknown>) =>
     request<SiteUser>("/api/admin/users", { method: "POST", ...json(body) }),
+  /** 從 CSV 匯入使用者：請求的內容就是檔案（伺服器只接受 UTF-8） */
+  importUsers: (file: File) =>
+    request<ImportResult>(`/api/admin/users/import?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      body: file,
+      headers: { "Content-Type": "text/csv" },
+    }),
   effective: (target: { report: string } | { workbook: string }, user: Grantees["users"][number]) =>
     request<Effective>(
       `/api/admin/effective?${new URLSearchParams({
@@ -208,6 +235,7 @@ const ACTION_NAMES: Record<string, string> = {
   "project.update": "修改 Project",
   "project.delete": "刪除 Project",
   "user.create": "新增使用者",
+  "user.import": "匯入使用者",
   "user.update": "修改使用者",
   "user.delete": "刪除使用者",
   "group.create": "建立群組",
@@ -943,6 +971,7 @@ function RulesTable({
 
 function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<SiteUser | null>(null);
   const [roleOf, setRoleOf] = useState<SiteUser[] | null>(null);
   const [groupsOf, setGroupsOf] = useState<SiteUser[] | null>(null);
@@ -974,9 +1003,20 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
   return (
     <section className="admin-section">
       <div className="admin-actions">
-        <button type="button" className="primary" onClick={() => setAdding(true)}>
-          新增使用者
-        </button>
+        {/* Tableau 的 Add Users：建立一位，或從檔案匯入 */}
+        <MenuButton
+          label={
+            <>
+              新增使用者<span className="caret" aria-hidden="true">▾</span>
+            </>
+          }
+          ariaLabel="新增使用者"
+          className="primary"
+          items={[
+            { label: "建立新使用者", onSelect: () => setAdding(true) },
+            { label: "從檔案匯入使用者", onSelect: () => setImporting(true) },
+          ]}
+        />
         <SelectionActions
           selection={selection}
           items={[
@@ -1083,6 +1123,7 @@ function UsersTab({ site, me, run }: { site: Site; me: Me; run: Run }) {
         {shown.length === 0 && <p className="hint">沒有符合的使用者。</p>}
       </FilterLayout>
       {adding && <NewUserDialog site={site} onClose={() => setAdding(false)} run={run} />}
+      {importing && <ImportUsersDialog onClose={() => setImporting(false)} run={run} />}
       {editing && <EditUserDialog user={editing} onClose={() => setEditing(null)} run={run} />}
       {roleOf && <SiteRoleDialog site={site} users={roleOf} self={self} onClose={() => setRoleOf(null)} run={run} />}
       {groupsOf && <GroupMembershipDialog site={site} users={groupsOf} onClose={() => setGroupsOf(null)} run={run} />}
@@ -1397,6 +1438,164 @@ function NewUserDialog({ site, onClose, run }: { site: Site; onClose: () => void
   );
 }
 
+/** 名字的清單：太多時只列前面幾個。 */
+function nameList(names: string[], limit = 30): string {
+  const shown = names.slice(0, limit).join("、");
+  return names.length > limit ? `${shown}…等 ${names.length} 位` : shown;
+}
+
+/**
+ * 從檔案匯入使用者（Tableau Server 的 Users > Add Users > Import from File）：選一個 .csv、按「匯入使用者」，
+ * 之後同一個對話框顯示結果——略過與處理的數量、建立與更新了誰、略過的每一行的原因——按「完成」關閉。
+ * 檔案的格式與 Tableau 的相同（沒有標題列）；密碼那一欄不使用（這個平台的登入走公司的 SSO）。
+ */
+function ImportUsersDialog({ onClose, run }: { onClose: () => void; run: Run }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const [over, setOver] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const start = async () => {
+    if (!file) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const done = await adminApi.importUsers(file);
+      setResult(done);
+      // 清單重新讀取；訊息留在對話框裡
+      void run(async () => undefined);
+    } catch (e) {
+      setFailure(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (result) {
+    return (
+      <Modal title="從檔案匯入使用者" onClose={onClose}>
+        <div className="import-result" role="status">
+          <strong>匯入完成</strong>
+          <div>{result.skipped} 位使用者已略過</div>
+          <div>{result.processed} 位使用者已處理</div>
+        </div>
+        <div className="import-details">
+          {result.created.length > 0 && (
+            <p data-import="created">
+              <span>{result.created.length} 位使用者已建立。</span>
+              <span>{nameList(result.created)}</span>
+            </p>
+          )}
+          {result.updated.length > 0 && (
+            <p data-import="updated">
+              <span>{result.updated.length} 位使用者已更新。</span>
+              <span>{nameList(result.updated)}</span>
+            </p>
+          )}
+          {result.unchanged.length > 0 && (
+            <p data-import="unchanged">
+              <span>{result.unchanged.length} 位使用者已經在站台上，沒有變更。</span>
+              <span>{nameList(result.unchanged)}</span>
+            </p>
+          )}
+          {result.problems.length > 0 && (
+            <div data-import="problems">
+              <p>
+                <span>{result.problems.length} 行略過：</span>
+              </p>
+              <ul>
+                {result.problems.map((problem) => (
+                  <li key={problem.line}>
+                    第 {problem.line} 行{problem.name ? `（${problem.name}）` : ""}：{problem.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {result.header && <p className="hint">第 1 行是標題列，已略過。</p>}
+          {result.passwords > 0 && (
+            <p className="hint">
+              檔案裡有 {result.passwords} 行填了密碼：這個平台的登入走公司的單一登入，密碼那一欄沒有使用，也沒有儲存。
+            </p>
+          )}
+        </div>
+        <div className="dialog-actions">
+          <button type="button" onClick={onClose}>
+            完成
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+  return (
+    <Modal title="從檔案匯入使用者" onClose={onClose}>
+      <p className="hint">上傳含有使用者名稱的 .csv 檔案。</p>
+      <details className="import-format">
+        <summary>檔案的格式</summary>
+        <p>
+          與 Tableau Server 匯入使用者的檔案相同：UTF-8 編碼、沒有標題列，一行一位使用者，欄位依序是
+        </p>
+        <ol>
+          <li>使用者名稱（必填；AD 帳號寫成「網域\名稱」）</li>
+          <li>密碼（不使用，留空）</li>
+          <li>顯示名稱</li>
+          <li>授權等級：Creator、Explorer、Viewer 或 Unlicensed</li>
+          <li>管理員等級：System、Site 或 None</li>
+          <li>發布權限：yes 或 no</li>
+          <li>email</li>
+        </ol>
+        <p>
+          後面的欄位可以省略。已經在站台上的使用者會照檔案更新顯示名稱、email 與站台角色（檔案有寫的才改）；
+          沒有寫站台角色的新使用者是「未授權」。
+        </p>
+      </details>
+      <div
+        className={`import-drop${over ? " over" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          const dropped = e.dataTransfer.files[0];
+          if (dropped) setFile(dropped);
+        }}
+      >
+        <div className="import-file">{file ? file.name : "還沒有選擇檔案"}</div>
+        <input
+          ref={picker}
+          type="file"
+          accept=".csv,.txt,text/csv,text/plain"
+          aria-label="使用者的 CSV 檔案"
+          hidden
+          onChange={(e) => {
+            setFile(e.target.files?.[0] ?? null);
+            setFailure(null);
+          }}
+        />
+        <button type="button" onClick={() => picker.current?.click()}>
+          選擇檔案
+        </button>
+      </div>
+      {failure && (
+        <p className="error" role="alert">
+          {failure}
+        </p>
+      )}
+      <div className="dialog-actions">
+        <button type="button" className="primary" disabled={!file || busy} onClick={() => void start()}>
+          {busy ? "匯入中…" : "匯入使用者"}
+        </button>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 // ------------------------------------------------------------ 群組
 
 function GroupsTab({ site, run }: { site: Site; run: Run }) {
@@ -1667,6 +1866,11 @@ function ChangesTab() {
               <td>
                 {ACTION_NAMES[change.action] ?? change.action}
                 {change.fields?.length ? <span className="hint">（{change.fields.join("、")}）</span> : null}
+                {change.action === "user.import" && change.created !== undefined ? (
+                  <span className="hint">
+                    （建立 {change.created}、更新 {change.updated ?? 0}、沒有變更 {change.unchanged ?? 0}、略過 {change.skipped ?? 0}）
+                  </span>
+                ) : null}
               </td>
               <td>{change.target}</td>
             </tr>

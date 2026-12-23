@@ -5,6 +5,8 @@ import type { QueryState } from "./types";
 
 export interface ViewerAccess {
   export_image: boolean;
+  /** 伺服器可以直接產生 PDF（「下載 PDF」對話框）；沒有時 PDF 走瀏覽器的列印（桌面版） */
+  export_pdf?: boolean;
   export_data: boolean;
   underlying_data: boolean;
   download_workbook: boolean;

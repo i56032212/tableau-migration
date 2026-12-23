@@ -4,6 +4,8 @@
 - ``POST   /api/admin/projects``、``PATCH /api/admin/projects/{id}``、``DELETE /api/admin/projects/{id}``：
   站台管理員，以及 Project 的負責人對自己的 Project（見下面）
 - ``POST   /api/admin/users``、``PATCH /api/admin/users/{name}?domain=``、``DELETE /api/admin/users/{name}?domain=``
+- ``POST   /api/admin/users/import``：從 CSV 匯入使用者（Tableau Server「Import Users」的檔案格式；請求的內容
+  就是檔案）
 - ``POST   /api/admin/groups``、``PATCH /api/admin/groups/{name}``、``DELETE /api/admin/groups/{name}``
 - ``PATCH  /api/admin/reports/{id}``：報表庫的報表改名、移到其他 Project、換擁有者、設定權限
 - ``DELETE /api/admin/reports/{id}``：刪除報表（含每一版；移到報表庫的 trash/，可以由管理員救回）
@@ -33,6 +35,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from tmig.access.directory import DirectoryUser
 from tmig.access.permissions import (
@@ -42,6 +45,7 @@ from tmig.access.permissions import (
     ProjectEntry,
     Rule,
 )
+from tmig.access.user_import import ImportLine, UserImportError, decode, parse
 from tmig.planner.identity import Identity
 from tmig_service.access import Rights
 from tmig_service.datasources import DatasourceRecord, DatasourceStore
@@ -60,6 +64,10 @@ from tmig_service.site import (
 from tmig_service.store import ReportRecord, ReportStore
 
 NAME_LIMIT = 255
+IMPORT_LIMIT = 2 * 1024 * 1024
+"""匯入使用者的 CSV 最大的大小（位元組；Tableau 的文件沒有寫上限）。"""
+NEW_USER_ROLE = "Unlicensed"
+"""匯入的檔案沒有指定站台角色時，新使用者的站台角色（推定：Tableau 的 tabcmd 建立使用者時預設也是 Unlicensed）。"""
 ACTIONS = ("rename", "move", "owner", "permissions", "extract", "delete")
 """報表的管理動作（報表頁與探索清單的動作選單）；extract 是排萃取更新與立即重新整理（「重新整理萃取…」）。"""
 PROJECT_ACTIONS = ("rename", "move", "owner", "permissions", "delete", "create")
@@ -701,6 +709,115 @@ def admin_router(
         created = data.user(body.name, body.domain or None)
         assert created is not None
         return created.model_dump()
+
+    def import_line(data: SiteData, actor: Identity, line: ImportLine) -> str:
+        """匯入一行：回傳 created、updated 或 unchanged；這一行不能匯入時拋出 SiteError（其他行照樣匯入）。"""
+        if line.problem is not None:
+            raise SiteError(line.problem)
+        if len(line.name) > NAME_LIMIT or len(line.full_name or "") > NAME_LIMIT:
+            raise SiteError(f"名稱太長（最多 {NAME_LIMIT} 個字）")
+        email = checked_email(line.email)
+        same = [
+            u
+            for u in data.users
+            if u.name.casefold() == line.name.casefold()
+            and (line.domain is None or (u.domain or "").casefold() == line.domain.casefold())
+        ]
+        if len(same) > 1:
+            raise SiteError("有多位同名的使用者，使用者名稱要寫網域（網域\\名稱）")
+        if not same:
+            if line.domain is None and any(
+                u.name.casefold() == line.name.casefold() for u in data.users
+            ):
+                raise SiteError("已經有同名的使用者")
+            data.users.append(
+                DirectoryUser(
+                    name=line.name,
+                    full_name=line.full_name,
+                    domain=line.domain,
+                    email=email,
+                    site_role=line.site_role or NEW_USER_ROLE,
+                    groups=[],
+                )
+            )
+            return "created"
+        target = same[0]
+        updates: dict[str, Any] = {}
+        if line.full_name is not None and line.full_name != target.full_name:
+            updates["full_name"] = line.full_name
+        if email is not None and email != target.email:
+            updates["email"] = email
+        if line.site_role is not None and line.site_role != target.site_role:
+            # 檔案指定的站台角色照套，比原本低也一樣（與 Tableau 相同）；伺服器管理員的不能這樣改（同上），
+            # 自己的管理員角色不能拿掉（與站台管理的「站台角色…」相同）
+            if target.site_role == "ServerAdministrator":
+                raise SiteError("伺服器管理員的站台角色不能用匯入的方式改")
+            if (
+                target.name.casefold() == actor.username.casefold()
+                and line.site_role not in ADMIN_ROLES
+            ):
+                raise SiteError("不能拿掉自己的站台管理員角色（請另一位管理員修改）")
+            updates["site_role"] = line.site_role
+        if not updates:
+            return "unchanged"
+        data.users[data.users.index(target)] = target.model_copy(update=updates)
+        return "updated"
+
+    def import_file(user: Identity, content: bytes, filename: str) -> dict[str, Any]:
+        try:
+            parsed = parse(decode(content))
+        except UserImportError as exc:
+            raise _bad(str(exc)) from exc
+        result: dict[str, Any] = {
+            "created": [],
+            "updated": [],
+            "unchanged": [],
+            "problems": [],
+            "header": parsed.header,
+            # 密碼那一欄沒有讀進來：這個平台沒有本機密碼（登入走公司的 SSO）
+            "passwords": sum(1 for line in parsed.lines if line.password),
+        }
+        counts: dict[str, int] = {}
+
+        def apply(data: SiteData) -> None:
+            for line in parsed.lines:
+                try:
+                    outcome = import_line(data, user, line)
+                except SiteError as exc:
+                    result["problems"].append(
+                        {"line": line.number, "name": line.name, "reason": str(exc)}
+                    )
+                    continue
+                result[outcome].append(line.name)
+            counts.update(
+                created=len(result["created"]),
+                updated=len(result["updated"]),
+                unchanged=len(result["unchanged"]),
+                skipped=len(result["problems"]),
+            )
+
+        change(user, "user.import", filename or "CSV", apply, counts)
+        result["processed"] = counts["created"] + counts["updated"] + counts["unchanged"]
+        result["skipped"] = counts["skipped"]
+        return result
+
+    @router.post("/api/admin/users/import")
+    async def import_users(request: Request, filename: str = "") -> dict[str, Any]:
+        """從 CSV 匯入使用者（Tableau Server 的 Users > Add Users > Import from File）。請求的內容是檔案本身
+        （UTF-8 的 CSV，格式見 tmig.access.user_import）。一行一位：不在站台上的新增，已經在的更新顯示名稱、
+        email 與站台角色（檔案有寫的才改）；有問題的行略過、其他行照樣匯入，回應列出每一行的結果。
+        密碼那一欄不使用、不儲存。"""
+        user = admin(request)
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > IMPORT_LIMIT:
+            raise HTTPException(413, f"檔案太大（最多 {IMPORT_LIMIT // 1024 // 1024} MB）")
+        content = await request.body()
+        if len(content) > IMPORT_LIMIT:
+            raise HTTPException(413, f"檔案太大（最多 {IMPORT_LIMIT // 1024 // 1024} MB）")
+        if not content.strip():
+            raise _bad("檔案是空的")
+        name = re.sub(r"[\x00-\x1f/\\]", "", filename).strip()[:120]
+        return await run_in_threadpool(import_file, user, content, name)
 
     @router.patch("/api/admin/users/{name}")
     def update_user(

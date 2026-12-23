@@ -167,7 +167,10 @@ def test_admin_page(tmp_path: Path) -> None:
         # 使用者：新增 dave（Explorer）
         nav.get_by_role("link", name="使用者").click()
         expect(nav.get_by_role("link", name="使用者")).to_have_attribute("aria-current", "page")
-        page.click("text=新增使用者")
+        # 「新增使用者」是選單（Tableau 的 Add Users）：建立一位，或從檔案匯入
+        page.get_by_role("button", name="新增使用者").click()
+        expect(page.get_by_role("menuitem")).to_have_text(["建立新使用者", "從檔案匯入使用者"])
+        page.get_by_role("menuitem", name="建立新使用者").click()
         dialog = page.get_by_role("dialog")
         dialog.get_by_label("使用者名稱").fill("dave")
         dialog.get_by_label("email").fill("dave@example.com")
@@ -333,6 +336,104 @@ def test_admin_page(tmp_path: Path) -> None:
         expect(page.get_by_role("button", name="新增", exact=True)).to_have_count(0)
         expect(page.get_by_role("checkbox")).to_have_count(0)
         expect(page.get_by_role("button", name="的動作")).to_have_count(0)
+        browser.close()
+
+
+def test_admin_imports_users_from_file(tmp_path: Path) -> None:
+    """站台管理員從 CSV 匯入使用者（Tableau Server 的 Users > Add Users > Import from File）：選檔案、按
+    「匯入使用者」，同一個對話框顯示結果（略過與處理的數量、建立與更新了誰、略過的行的原因），按「完成」後清單
+    已經更新。讀不了的檔案（不是 UTF-8）原因顯示在對話框裡。"""
+    from playwright.sync_api import expect, sync_playwright
+
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    settings = AuthSettings(
+        mode="dev",
+        directory=Directory.model_validate(DIRECTORY),
+        permissions=Permissions.model_validate(PERMISSIONS),
+    )
+    good = tmp_path / "users.csv"
+    good.write_text(
+        "dave,Passw0rd!,Dave Lin,Creator,None,yes,dave@example.com\n"
+        "erin,,林艾琳,Explorer,None,no,\n"
+        "bob,,Bob Chen,Explorer,None,yes,\n"
+        "carol\n"
+        "frank,,,Guest,None,no,\n",
+        encoding="utf-8",
+    )
+    big5 = tmp_path / "big5.csv"
+    big5.write_bytes("王小明,,王小明\n".encode("big5"))
+    store = ReportStore(tmp_path / "store")
+    with running_server(fixtures, DIST, auth=settings, store=store) as url, sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1400, "height": 1000})
+        page.goto(f"{url}/")
+        with page.expect_navigation():
+            page.select_option("select[aria-label='切換使用者']", "amy")
+        page.goto(f"{url}/admin/users")
+        expect(page.locator(".admin-count")).to_have_text("3")
+        page.get_by_role("button", name="新增使用者").click()
+        page.get_by_role("menuitem", name="從檔案匯入使用者").click()
+        dialog = page.get_by_role("dialog", name="從檔案匯入使用者")
+        expect(dialog).to_contain_text("上傳含有使用者名稱的 .csv 檔案")
+        run = dialog.get_by_role("button", name="匯入使用者")
+        # 還沒選檔案：不能匯入；「檔案的格式」說明欄位的順序
+        expect(run).to_be_disabled()
+        expect(dialog.locator(".import-file")).to_have_text("還沒有選擇檔案")
+        dialog.get_by_text("檔案的格式").click()
+        expect(dialog.locator(".import-format li")).to_have_count(7)
+        expect(dialog.locator(".import-format")).to_contain_text("密碼（不使用，留空）")
+
+        # 不是 UTF-8 的檔案：原因顯示在對話框裡，沒有匯入
+        dialog.get_by_label("使用者的 CSV 檔案").set_input_files(str(big5))
+        expect(dialog.locator(".import-file")).to_have_text("big5.csv")
+        run.click()
+        expect(dialog.get_by_role("alert")).to_contain_text("檔案不是 UTF-8 編碼")
+        assert len(SiteStore(tmp_path / "store").data().users) == 3
+
+        dialog.get_by_label("使用者的 CSV 檔案").set_input_files(str(good))
+        expect(dialog.locator(".import-file")).to_have_text("users.csv")
+        expect(dialog.get_by_role("alert")).to_have_count(0)
+        run.click()
+        # 結果：與 Tableau 相同先是「匯入完成」與略過、處理的數量，下面的框裡列出每一類
+        summary = dialog.get_by_role("status")
+        expect(summary).to_contain_text("匯入完成")
+        expect(summary).to_contain_text("1 位使用者已略過")
+        expect(summary).to_contain_text("4 位使用者已處理")
+        details = dialog.locator(".import-details")
+        expect(details.locator("[data-import=created]")).to_have_text(
+            "2 位使用者已建立。dave、erin"
+        )
+        expect(details.locator("[data-import=updated]")).to_have_text("1 位使用者已更新。bob")
+        expect(details.locator("[data-import=unchanged]")).to_have_text(
+            "1 位使用者已經在站台上，沒有變更。carol"
+        )
+        expect(details.locator("[data-import=problems] li")).to_have_text(
+            ["第 5 行（frank）：授權等級「Guest」不正確（Creator、Explorer、Viewer 或 Unlicensed）"]
+        )
+        # 密碼那一欄沒有用到：說明，而且內容不出現在畫面上
+        expect(details).to_contain_text("有 1 行填了密碼")
+        expect(details).not_to_contain_text("Passw0rd!")
+        # 按鈕只剩「完成」；清單在對話框後面已經更新
+        expect(dialog.get_by_role("button", name="匯入使用者")).to_have_count(0)
+        dialog.get_by_role("button", name="完成").click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator(".admin-count")).to_have_text("5")
+        expect(page.locator("tr[data-user='dave']")).to_contain_text("Dave Lin")
+        expect(page.locator("tr[data-user='dave']")).to_contain_text("Creator")
+        expect(page.locator("tr[data-user='erin']")).to_contain_text("林艾琳")
+        expect(page.locator("tr[data-user='bob']")).to_contain_text("Explorer（可以發布）")
+        users = {u.name: u for u in SiteStore(tmp_path / "store").data().users}
+        assert (users["erin"].site_role, users["bob"].site_role) == (
+            "Explorer",
+            "ExplorerCanPublish",
+        )
+        assert "frank" not in users
+        # 修改紀錄
+        page.goto(f"{url}/admin/status/changes")
+        imported = page.locator(".admin-table tbody tr").filter(has_text="匯入使用者")
+        expect(imported).to_contain_text("（建立 2、更新 1、沒有變更 1、略過 1）")
+        expect(imported).to_contain_text("users.csv")
         browser.close()
 
 

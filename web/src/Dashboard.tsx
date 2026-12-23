@@ -110,6 +110,8 @@ interface Props {
   /** 篩選動作的目標是另一個 dashboard、或切換動作時切換過去 */
   onNavigate: (target: { dashboard?: string | null; worksheet?: string | null; story?: string | null }) => void;
   cases: CaseInfo[];
+  /** 伺服器可以直接產生 PDF：匯出 PDF 的按鈕直接下載（否則走瀏覽器的列印） */
+  exportPdf?: boolean;
 }
 
 interface ActionMenu {
@@ -122,7 +124,7 @@ interface ActionMenu {
   y: number;
 }
 
-export function DashboardView({ workbook, ir, dashboard: base, view, onView, onNavigate }: Props) {
+export function DashboardView({ workbook, ir, dashboard: base, view, onView, onNavigate, exportPdf }: Props) {
   // 裝置專屬版面：手機、平板上改用那個裝置的版面（區塊參照同樣的工作表與控制項）
   const device = useDevice();
   const layout = deviceLayout(base, device);
@@ -308,7 +310,10 @@ export function DashboardView({ workbook, ir, dashboard: base, view, onView, onN
   const [toggled, setToggled] = useState<Set<string>>(() => new Set());
   useEffect(() => setToggled(new Set()), [workbook, dashboard.id]);
   const isHidden = (zone: Zone) => Boolean(zone.hidden) !== toggled.has(zone.id);
+  // 匯出 PDF 的按鈕按了之後伺服器要幾秒才產生好：期間按鈕不能再按
+  const [exporting, setExporting] = useState(false);
   const onButton = (button: Button) => {
+    if (exporting && button.action === "export") return;
     if (button.action === "navigate") {
       onNavigate({ dashboard: button.target_dashboard, worksheet: button.target_worksheet, story: button.target_story });
     } else if (button.action === "toggle") {
@@ -318,6 +323,14 @@ export function DashboardView({ workbook, ir, dashboard: base, view, onView, onN
         else next.add(id);
       }
       setToggled(next);
+    } else if (button.export === "pdf" && exportPdf) {
+      // 伺服器上：直接下載這個 dashboard 的 PDF（Tableau 的下載按鈕按了就下載），帶著目前的篩選與參數；
+      // 紙張、方向與縮放是上一次在「下載 PDF」對話框選的
+      setExporting(true);
+      void import("./PdfDownload")
+        .then(({ downloadPdf, loadPdfOptions }) => downloadPdf(workbook, [dashboard.id], view, loadPdfOptions()))
+        .catch((e: unknown) => window.alert(`無法匯出：${errorText(e)}`))
+        .finally(() => setExporting(false));
     } else if (button.export === "pdf") {
       // 依記下的頁面設定（紙張、方向、縮放）列印
       applyPageSetup(loadPageSetup(), document.querySelector<HTMLElement>(".page .dashboard, .page .story"));

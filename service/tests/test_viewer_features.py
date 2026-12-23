@@ -1658,7 +1658,7 @@ def test_reference_lines_render(server: str) -> None:
 
 
 def test_dashboard_objects(server: str) -> None:
-    """I2：圖片、顯示／隱藏篩選欄的按鈕、匯出 PDF（瀏覽器列印）、切換到 dashboard 與工作表的按鈕、網頁區塊。"""
+    """I2：圖片、顯示／隱藏篩選欄的按鈕、匯出 PDF（伺服器上直接下載）、切換到 dashboard 與工作表的按鈕、網頁區塊。"""
     from playwright.sync_api import sync_playwright
 
     ir = load_ir(FEATURES / "golden.ir.json")
@@ -1695,12 +1695,18 @@ def test_dashboard_objects(server: str) -> None:
         toggle.click()
         page.wait_for_function("!document.querySelector(\"[data-zone='z12']\")")
 
-        # 匯出 PDF：以瀏覽器列印（換掉列印的運算式包在函式裡，見 test_editor_viewer 的列印）
+        # 匯出 PDF（Tableau 的下載按鈕）：伺服器上按了就直接下載這個 dashboard 的 PDF，不經過瀏覽器的列印
         page.evaluate(
             "() => { window.__printed = false; window.print = () => { window.__printed = true; }; }"
         )
-        page.locator("[data-zone='z8'] button").click()
-        page.wait_for_function("window.__printed === true")
+        with page.expect_download() as download:
+            page.locator("[data-zone='z8'] button").click()
+        assert download.value.suggested_filename == "首頁.pdf"
+        from pypdf import PdfReader
+
+        exported = PdfReader(str(download.value.path()))
+        assert len(exported.pages) == 1 and "Orders by Region" in exported.pages[0].extract_text()
+        assert page.evaluate("window.__printed") is False
 
         # 圖片按鈕切換到工作表，文字按鈕切換到 dashboard
         page.locator("[data-zone='z7'] button").click()

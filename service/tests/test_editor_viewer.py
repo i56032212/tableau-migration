@@ -1013,7 +1013,7 @@ def test_edit_dashboard_and_story(engine: str) -> None:
         page.evaluate(
             "() => { window.__printed = false; window.print = () => { window.__printed = true; }; }"
         )
-        page.get_by_label("匯出").select_option("pdf")
+        page.get_by_label("匯出").select_option("print")
         setup = page.locator(".page-setup")
         setup.get_by_label("紙張").select_option("A3")
         setup.get_by_label("方向").select_option("portrait")

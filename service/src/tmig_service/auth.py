@@ -549,10 +549,11 @@ class Authenticator:
         directory = self.directory()
         return [u.name for u in directory.users] if directory is not None else []
 
-    def session_token(self, login: str, seconds: float | None = None) -> str:
-        """工作階段 cookie 的值（訂閱以訂閱者的身分開啟檢視器時使用）。"""
+    def session_token(self, login: str | SessionUser, seconds: float | None = None) -> str:
+        """工作階段 cookie 的值（訂閱以訂閱者的身分、下載 PDF 以登入者的身分開啟檢視器時使用）。"""
         hours = self.settings.session_hours * 3600
-        return self.codec.dumps(SessionUser(login=login).model_dump(), seconds or hours)
+        user = login if isinstance(login, SessionUser) else SessionUser(login=login)
+        return self.codec.dumps(user.model_dump(), seconds or hours)
 
     def session_cookie(self, response: Response, user: SessionUser) -> None:
         seconds = self.settings.session_hours * 3600

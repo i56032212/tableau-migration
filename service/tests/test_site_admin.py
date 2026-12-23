@@ -399,6 +399,117 @@ def test_user_email_must_look_like_an_address(tmp_path: Path) -> None:
     assert amy.patch("/api/admin/users/dave", json={"email": ""}).json()["email"] is None
 
 
+def test_import_users_from_csv(tmp_path: Path) -> None:
+    """站台管理員從 CSV 匯入使用者（Tableau Server 的 Import Users：沒有標題列，欄位依序是使用者名稱、密碼、
+    顯示名稱、授權等級、管理員等級、發布權限、email）。新的建立、已經有的更新，有問題的行略過、其他行照樣匯入。"""
+    app = make_app(tmp_path)
+    amy = login(app, "amy")
+    site = SiteStore(tmp_path / "store")
+
+    def post(client: TestClient, content: bytes, name: str = "users.csv") -> Any:
+        return client.post(
+            "/api/admin/users/import",
+            params={"filename": name},
+            content=content,
+            headers={"Content-Type": "text/csv"},
+        )
+
+    # 只有站台管理員
+    assert post(login(app, "carol"), b"dave\n").status_code == 403
+    text = (
+        "dave,Passw0rd!,Dave Lin,Creator,None,yes,dave@example.com\n"
+        "erin,,林艾琳,Explorer,None,yes,\n"
+        "CORP\\fay,,,Viewer,None,no,fay@example.com\n"
+        "gary\n"
+        "bob,,Bob Chen,Explorer,None,no,bob@example.com\n"
+        "carol,,,Creator,None,yes,\n"
+        "amy,,,Viewer,None,no,\n"
+        "henry,,,Guest,None,no,\n"
+        "ivy,,,Viewer,None,no,not-an-email\n"
+        ",,No Name\n"
+    )
+    done = post(amy, ("\ufeff" + text).encode())
+    assert done.status_code == 200, done.text
+    result = done.json()
+    assert result["created"] == ["dave", "erin", "fay", "gary"]
+    assert result["updated"] == ["bob"]
+    assert result["unchanged"] == ["carol"]
+    assert (result["processed"], result["skipped"]) == (6, 4)
+    assert result["problems"] == [
+        {"line": 7, "name": "amy", "reason": "不能拿掉自己的站台管理員角色（請另一位管理員修改）"},
+        {
+            "line": 8,
+            "name": "henry",
+            "reason": "授權等級「Guest」不正確（Creator、Explorer、Viewer 或 Unlicensed）",
+        },
+        {
+            "line": 9,
+            "name": "ivy",
+            "reason": "email「not-an-email」的格式不正確（要像 name@example.com）",
+        },
+        {"line": 10, "name": "", "reason": "沒有使用者名稱"},
+    ]
+    # 密碼那一欄不使用：只回報有幾行填了，內容不存進站台資料與修改紀錄
+    assert (result["passwords"], result["header"]) == (1, False)
+    stored = (tmp_path / "store" / "site.json").read_text(encoding="utf-8")
+    log = (tmp_path / "store" / "site-changes.jsonl").read_text(encoding="utf-8")
+    assert "Passw0rd!" not in stored and "Passw0rd!" not in log
+    users = {u.name: u for u in site.data().users}
+    assert (users["dave"].full_name, users["dave"].site_role, users["dave"].email) == (
+        "Dave Lin",
+        "Creator",
+        "dave@example.com",
+    )
+    assert (users["erin"].full_name, users["erin"].site_role) == ("林艾琳", "ExplorerCanPublish")
+    assert (users["fay"].domain, users["fay"].site_role) == ("CORP", "Viewer")
+    # 檔案沒有指定站台角色的新使用者：Unlicensed（推定）
+    assert (users["gary"].site_role, users["gary"].groups) == ("Unlicensed", [])
+    # 已經在的使用者：顯示名稱、email 與站台角色照檔案改，群組不動
+    assert (users["bob"].full_name, users["bob"].site_role, users["bob"].email) == (
+        "Bob Chen",
+        "Explorer",
+        "bob@example.com",
+    )
+    assert users["bob"].groups == ["All Users", "Sales"]
+    assert users["amy"].site_role == "SiteAdministratorCreator"
+    assert "henry" not in users and "ivy" not in users
+    # 立即生效：匯入的人可以登入
+    assert login(app, "dave").get("/api/me").json()["user"]["username"] == "dave"
+    entry = amy.get("/api/admin/changes").json()[0]
+    assert (entry["action"], entry["target"], entry["user"]) == ("user.import", "users.csv", "amy")
+    assert (entry["created"], entry["updated"], entry["unchanged"], entry["skipped"]) == (
+        4,
+        1,
+        1,
+        4,
+    )
+
+    # 再匯入一次：都已經在了，沒有變更；檔案沒寫的欄位不動（gary 的站台角色）
+    amy.patch("/api/admin/users/gary", json={"site_role": "Viewer"})
+    again = post(
+        amy, b"Username,Password,Display Name\ngary\ndave,,Dave Lin,Viewer\nCORP\\fay\nfay\n"
+    )
+    assert again.status_code == 200, again.text
+    result = again.json()
+    assert result["header"] is True
+    # 站台角色照檔案改，比原本低也一樣（與 Tableau 相同）；沒有寫網域的 fay 也是那一位
+    assert (result["created"], result["updated"]) == ([], ["dave"])
+    assert result["unchanged"] == ["gary", "fay", "fay"]
+    users = {u.name: u for u in site.data().users}
+    assert (users["gary"].site_role, users["dave"].site_role) == ("Viewer", "Viewer")
+
+    # 讀不了的檔案：整個不匯入
+    for content, reason in (
+        ("王小明,,王小明\n".encode("big5"), "不是 UTF-8"),
+        (b"  \n", "檔案是空的"),
+        (b",,\n\n", "沒有使用者"),
+    ):
+        rejected = post(amy, content)
+        assert rejected.status_code == 422 and reason in rejected.json()["detail"], rejected.text
+    assert post(amy, b"x" * (2 * 1024 * 1024 + 1)).status_code == 413
+    assert len(site.data().users) == 7
+
+
 def test_owner_manages_own_report(tmp_path: Path, package: Path) -> None:
     """報表頁的「管理」：擁有者自己改名、移動、換擁有者、設權限與刪除（Tableau 內容的動作選單）。"""
     app = make_app(tmp_path)
